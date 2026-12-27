@@ -36,25 +36,37 @@ jobs:
 
   xnu-kernel:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Cache XNU deps
+      - name: Cache XNU deps and gawk
         uses: actions/cache@v4
         with:
           path: |
             ../xnu-12377-hakios-deps
-          key: xnu-deps-macos15-arm64-v1
-      - name: Install autoconf/automake/gawk
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+            ~/.local/bin
+          key: xnu-deps-macos15-intel-v2
+          restore-keys: |
+            xnu-deps-macos15-intel-v1
+      - name: Setup gawk + stub unused autotools (no Homebrew)
         run: |
-          brew install autoconf automake gawk
+          mkdir -p "$HOME/.local/bin"
+          for t in autoreconf automake autoconf; do
+            printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/$t"
+            chmod +x "$HOME/.local/bin/$t"
+          done
+          if [ ! -x "$HOME/.local/bin/gawk" ]; then
+            curl -fsSL https://ftpmirror.gnu.org/gawk/gawk-5.3.1.tar.xz -o /tmp/gawk.tar.xz
+            tar -xf /tmp/gawk.tar.xz -C /tmp
+            (cd /tmp/gawk-5.3.1 && ./configure --prefix="$HOME/.local" --disable-nls --disable-mpfr --disable-extensions >/dev/null && make -j"$(sysctl -n hw.ncpu)" gawk >/dev/null && cp gawk "$HOME/.local/bin/gawk")
+            rm -rf /tmp/gawk.tar.xz /tmp/gawk-5.3.1
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/gawk" --version | head -n 1
       - name: Build XNU kernel (mach.development.bcm2837)
         run: |
           export PYTHON3="$(which python3)"
