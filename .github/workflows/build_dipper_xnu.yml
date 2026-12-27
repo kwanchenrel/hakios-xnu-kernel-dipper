@@ -9,37 +9,29 @@ on:
 jobs:
   board-and-loader:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q device-tree-compiler clang lld python3
-      - name: Fetch dipper.dtb and generate board/SoC pack
+          sudo apt-get install -y -q clang lld python3
+      - name: Validate dipper board pack and build loader.efi
         run: |
-          curl -fsSL https://raw.githubusercontent.com/kwanchenrel/Mu-Silicium/main/Resources/DTBs/dipper.dtb -o dipper.dtb
-          dtc -I dtb -O dts -o dipper.dts dipper.dtb
-          python3 tools/boards.py new dipper --soc sdm845 --dts dipper.dts --panel dsi_gvo_rm69299_fhd_cmd_display --description "Xiaomi Mi 8 (dipper)" || \
-          python3 tools/boards.py new dipper --soc sdm845 --dts dipper.dts --description "Xiaomi Mi 8 (dipper)"
-          echo "=== GENERATED board.dts ==="
-          cat arch/arm64/boot/dts/dipper/board.dts
-          echo "=== GENERATED soc.dtsi ==="
-          cat arch/arm64/boot/dts/dipper/soc.dtsi
-      - name: Build loader.efi
-        run: |
+          python3 tools/boards.py check
+          python3 tools/boards.py list
           arch/arm64/boot/build.sh
           ls -lh arch/arm64/boot/loader.efi
-      - name: Upload board pack and loader
+      - name: Upload loader.efi
         uses: actions/upload-artifact@v4
         with:
-          name: dipper-board-and-loader
+          name: dipper-loader
           path: |
-            arch/arm64/boot/dts/dipper/
             arch/arm64/boot/loader.efi
+            arch/arm64/boot/dts/dipper/
 
   xnu-kernel:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +42,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path || true
       - name: Build XNU kernel (mach.development.bcm2837)
         env:
-          PYTHON3: /opt/homebrew/opt/python@3.12/bin/python3.12
+          PYTHON3: /usr/local/opt/python@3.12/bin/python3.12
         run: |
           kernel/build.sh
           ls -lh ../xnu-*/BUILD/obj/mach.development.bcm2837

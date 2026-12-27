@@ -1,0 +1,58 @@
+/dts-v1/;
+
+// Qualcomm SDM845 (Napali) SoC description for Xiaomi Mi 8 (dipper).
+/ {
+	name = "sdm845";
+	description = "Qualcomm SDM845";
+
+	clocks {
+		gcc = <0x00100000>;
+		gcc-disp-ahb-cbcr = <0xb00c>;
+		dispcc = <0x0af00000>;
+		dispcc-mdss-gdscr = <0x3000>;
+		dispcc-mdss-ahb-cbcr = <0x4004>;
+	};
+
+	display {
+		dsi0 = <0x0ae94000>;
+	};
+
+	spmi {
+		core = <0x0c440000>;
+		cnfg = <0x0c40a000>;
+		observer = <0x0e600000>;
+		ee = <0>;
+		channels = <0x0c600000>;
+	};
+
+	rpmh {
+		rsc = <0x179e0000>;
+		tcs-offset = <0xd00>;
+		cmd-db = <0x85fe0000>;
+		cmd-db-size = <0x00020000>;
+	};
+
+	thermal {
+		tsens = <0x0c263000 0x0c265000>;
+	};
+
+	cpufreq {
+		block = "osm";
+		epss = <0x17d43000>;
+		epss-domain-size = <0x1400>;
+		domains = <0x17d43000 0x17d45800>;
+		domain-cores = <4 4>;
+	};
+
+	platform {
+		io-base = <0x00100000>;
+		io-size = <0x3ff00000>;
+		gic-dist = <0x17a00000>;
+		gic-redist = <0x17a60000>;
+		ufs = <0x01d84000>;
+		psci = "smc";
+		cores = <8>;
+		core-shift = <8>;
+		small-cores = <0xf>;
+	};
+};

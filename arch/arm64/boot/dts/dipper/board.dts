@@ -1,0 +1,47 @@
+/dts-v1/;
+
+// Xiaomi Mi 8 (dipper) - SDM845, Visionox RM69299 1080x2248 command-mode OLED.
+/ {
+	name = "dipper";
+	description = "Xiaomi Mi 8 (dipper)";
+	soc = "sdm845";
+
+	features = <>;
+
+	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
+	backlight {
+		type = "dcs";
+		panel-mode = "command";
+		min = <1>;
+		max = <1023>;
+		bytes = <2>;
+		byte-order = "lsb-first";
+	};
+
+	buttons {
+		pon = <0x208>;
+		pon-name = "the PMI8998's power-on block";
+		volume-up = <0x0c5>;
+		volume-up-name = "GPIO6 of the PM8998";
+	};
+
+	mic {
+		codec-reset = <64>;
+	};
+
+	loader {
+		fb-base = <0x9d400000>;
+	};
+
+	uefi {
+		fd-base = <0x9fc00000>;
+		fd-size = <0x300000>;
+		header-version = <1>;
+	};
+
+	boot {
+		fastboot-product = "dipper";
+		cpus = <8>;
+		bootargs = "cpufreq=1", "backlight=1";
+	};
+};
