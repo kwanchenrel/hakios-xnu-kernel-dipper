@@ -38,13 +38,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install autoconf/automake + show toolchain
+      - name: Install autoconf/automake/gawk + show toolchain
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install autoconf automake
+          brew install autoconf automake gawk
           python3 --version
+          gawk --version | head -n 1
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
       - name: Build XNU kernel (mach.development.bcm2837)
