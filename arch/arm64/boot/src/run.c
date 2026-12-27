@@ -747,11 +747,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("jumping to %x\n", entry_va + slide);
 	flush_log();
-	/* From here on the kernel feeds the watchdog (boot-arg hv_wdt_pet, see loader_return.c in XNU). */
+	print("J1 wdt\n");
 	wdt_set_ms(60000);
+	print("J2 save_ctx\n");
 
 	/* --- hand off (UEFI is left resident, see loader_save_ctx) ------------ */
 	if (loader_save_ctx() == 0) {
+		print("J3 clean_dcache\n");
 		/*
 		 * On real hardware (under the Qualcomm hypervisor) dirty data-cache
 		 * lines do not survive the MMU-off round trip. UEFI stays resident,
@@ -767,13 +769,19 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 					continue;
 				}
 				if ((d->type >= 1 && d->type <= 6) || d->type == 9 || d->type == 10) {
+					if (d->phys_start < 0x97C00000ULL) {
+						print("  skip low clean %x t=%d\n", d->phys_start, (uint64_t)d->type);
+						continue;
+					}
 					clean_dcache(d->phys_start, d->phys_start + (d->pages << 12));
 				}
 			}
 		}
 		uint64_t sp_now = (uint64_t)(uintptr_t)__builtin_frame_address(0);
 		clean_dcache(sp_now - 0x2000, sp_now + 0x2000);
+		print("J4 flush_dcache %x..%x\n", phys_base, top);
 		flush_dcache(phys_base, top);
+		print("J5 jump_to_kernel\n");
 		if (checkpoint == CHECKPOINT_SELFTEST) {
 			/* Do not enter the kernel at all: exercise only the return path. */
 			jump_to_kernel((uint64_t)(uintptr_t)&loader_return_stub, 0);
