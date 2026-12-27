@@ -5,6 +5,8 @@
 static efi_block_io *
 find_log_partition(void)
 {
+	/* dipper: Halcyon 17.0 mounts logdump as /metadata ext4; never overwrite it */
+	return NULL;
 	static const efi_guid part_guid = EFI_PARTITION_INFO_GUID;
 	static const efi_guid blk_guid = EFI_BLOCK_IO_GUID;
 	static const char16 want[] = LOG_PARTITION;
