@@ -38,23 +38,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install autoconf/automake/gawk + show toolchain
+      - name: Cache XNU deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ../xnu-12377-hakios-deps
+          key: xnu-deps-macos15-intel-v1
+      - name: Install autoconf/automake/gawk
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           brew install autoconf automake gawk
-          python3 --version
-          gawk --version | head -n 1
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
       - name: Build XNU kernel (mach.development.bcm2837)
         run: |
           export PYTHON3="$(which python3)"
           kernel/build.sh
-          ls -lh ../xnu-*/BUILD/obj/mach.development.bcm2837
+          mkdir -p out
+          cp ../xnu-*/BUILD/obj/mach.development.bcm2837 out/mach.development.bcm2837
+          ls -lh out/mach.development.bcm2837
       - name: Upload XNU kernel
         uses: actions/upload-artifact@v4
         with:
           name: xnu-kernel-arm64
-          path: ../xnu-*/BUILD/obj/mach.development.bcm2837
+          path: out/mach.development.bcm2837
