@@ -35,15 +35,18 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Python 3.12 + Xcode info
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Show toolchain info
         run: |
-          brew install python@3.12 || true
+          python3 --version
+          which python3
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path || true
       - name: Build XNU kernel (mach.development.bcm2837)
-        env:
-          PYTHON3: /usr/local/opt/python@3.12/bin/python3.12
         run: |
+          export PYTHON3="$(which python3)"
           kernel/build.sh
           ls -lh ../xnu-*/BUILD/obj/mach.development.bcm2837
       - name: Upload XNU kernel
