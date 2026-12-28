@@ -6,7 +6,7 @@
 	description = "Xiaomi Mi 8 (dipper)";
 	soc = "sdm845";
 
-	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630", "display-scan";
+	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630";
 
 	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
 	backlight {

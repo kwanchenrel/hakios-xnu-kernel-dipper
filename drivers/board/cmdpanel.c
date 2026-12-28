@@ -151,7 +151,7 @@ display_on(const struct hakios_board *board)
 		hakios_say("cmdpanel: the SoC file has no dispcc offsets: refused\n");
 		return false;
 	}
-	dispcc = ml_io_map(board->clocks.dispcc, 0x4000);
+	dispcc = ml_io_map(board->clocks.dispcc, 0x8000);
 	if (dispcc == 0) {
 		return false;
 	}
@@ -176,6 +176,19 @@ display_on(const struct hakios_board *board)
 		hakios_say("cmdpanel: pingpong 0: +%#x %#x -> %#x (read back %#x)\n", (unsigned)(offset), \
 		    before_, (uint32_t)(value), rd(block + (offset)));                                  \
 	} while (0)
+
+#define CMDPANEL_PP0_OFFSET     0x71000u
+
+static bool
+cmdpanel_has_intf_tear(const struct hakios_board *board)
+{
+	if (board == NULL || board->display.pingpong < CMDPANEL_PP0_OFFSET) {
+		return false;
+	}
+	vm_offset_t mdss = ml_io_map(board->display.pingpong - CMDPANEL_PP0_OFFSET, 0x1000);
+
+	return mdss != 0 && (rd(mdss) >> 28) >= 5;
+}
 
 /* Linux's dpu_hw_pp_setup_tearcheck() and enable_tearcheck(), for pingpong 0, with the panel's own numbers. */
 static bool
@@ -220,7 +233,7 @@ tearcheck_program(const struct hakios_board *board, vm_offset_t block)
 	TC_WRITE(PP_SYNC_WRCOUNT, vdisplay + TE_THRESHOLD + 1);
 	TC_WRITE(PP_TEAR_CHECK_EN, 1);
 	__asm__ volatile ("dsb sy" ::: "memory");
-	if (board->display.intf != 0) {
+	if (board->display.intf != 0 && cmdpanel_has_intf_tear(board)) {
 		vm_offset_t ib = ml_io_map(board->display.intf, 0x300);
 
 		if (ib != 0) {
@@ -305,7 +318,7 @@ hakios_cmdpanel_init(void)
 	}
 	if (found != 0 && level > 0) {
 		cp_pp = pp;
-		cp_ib = board->display.intf != 0 ? ml_io_map(board->display.intf, 0x300) : 0;
+		cp_ib = (board->display.intf != 0 && cmdpanel_has_intf_tear(board)) ? ml_io_map(board->display.intf, 0x300) : 0;
 	}
 	if (found == 0) {
 		hakios_say("cmdpanel: no pingpong does tear checks: the panel was not left in command mode, nothing done\n");

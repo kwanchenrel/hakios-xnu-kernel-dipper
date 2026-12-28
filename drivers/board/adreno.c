@@ -4182,7 +4182,7 @@ hakios_adreno_minute(void)
  * count although the register that enables them reads 0; the line counter goes from 0 to 2431,
  * 429 lines in 1.47 ms. (The first clock is found off again by the next kernel.)
  */
-static struct block dispcc = { "dispcc", 0, 0x4000 };                   /* soc: clocks { } dispcc */
+static struct block dispcc = { "dispcc", 0, 0x8000 };                   /* soc: clocks { } dispcc (0x8000 covers SDM845 ahb_cbcr @ 0x4004) */
 static struct block disp_intf;                                          /* the interface the panel hangs on */
 #define GCC_DISP_AHB_CBCR       (hakios_board()->clocks.gcc_disp_ahb_cbcr)      /* gcc_disp_ahb_clk */
 /*
@@ -6135,13 +6135,16 @@ hakios_display_te_start(void (*callback)(uint64_t at))
 	    (uint32_t)(board->display.pingpong - TE_PP0_OFFSET + TE_MDP_TOP), en, rd(te_top + TE_INTR_STATUS),
 	    rd(pp + TE_PP_RD_PTR_IRQ), line);
 	te_pp = pp;
-	te_intf = ml_io_map(board->display.intf, 0x300);
-	te_itear = ml_io_map(board->display.pingpong - TE_PP0_OFFSET + TE_ITEAR_OFFSET, 0x100);
 	{
 		vm_offset_t mdss = ml_io_map(board->display.pingpong - TE_PP0_OFFSET, 0x1000);
+		uint32_t mdss_rev = mdss ? rd(mdss) : 0;
+		bool has_intf_tear = (mdss_rev >> 28) >= 5;
 
-		printf("adreno: te: MDSS hw rev %#x; intf tear block: vsync_sel %#x en %#x cfg %#x line %u; its irq block en %#x status %#x\n",
-		    mdss ? rd(mdss) : 0, te_intf ? rd(te_intf + 0x280) : 0, te_intf ? rd(te_intf + 0x284) : 0, te_intf ? rd(te_intf + 0x288) : 0,
+		te_intf = has_intf_tear ? ml_io_map(board->display.intf, 0x300) : 0;
+		te_itear = has_intf_tear ? ml_io_map(board->display.pingpong - TE_PP0_OFFSET + TE_ITEAR_OFFSET, 0x100) : 0;
+		printf("adreno: te: MDSS hw rev %#x (%s); intf tear block: vsync_sel %#x en %#x cfg %#x line %u; its irq block en %#x status %#x\n",
+		    mdss_rev, has_intf_tear ? "SDE 5+" : "SDE 4",
+		    te_intf ? rd(te_intf + 0x280) : 0, te_intf ? rd(te_intf + 0x284) : 0, te_intf ? rd(te_intf + 0x288) : 0,
 		    te_intf ? rd(te_intf + TE_INTF_TEAR_LINE_COUNT) : 0, te_itear ? rd(te_itear + TE_ITEAR_EN) : 0,
 		    te_itear ? rd(te_itear + TE_ITEAR_STATUS) : 0);
 	}

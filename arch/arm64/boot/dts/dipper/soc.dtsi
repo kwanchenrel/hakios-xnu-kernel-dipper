@@ -11,6 +11,8 @@
 		dispcc = <0x0af00000>;
 		dispcc-mdss-gdscr = <0x3000>;
 		dispcc-mdss-ahb-cbcr = <0x4004>;
+		dispcc-mdss-pclk0-cbcr = <0x2004>;
+		dispcc-mdss-mdp-cbcr = <0x200c>;
 	};
 
 	display {
