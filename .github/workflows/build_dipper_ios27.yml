@@ -77,6 +77,9 @@ jobs:
           mkdir -p ../xnu-12377-hakios-deps/host/bin
           chmod +x kernel/host/xnu-clang
           ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
+          ln -sfn xnu-clang ../xnu-12377-hakios-deps/host/bin/xnu-clang++
+          ln -sfn /tmp/theos/toolchain/linux/iphone/bin/ld ../xnu-12377-hakios-deps/host/bin/ld64
+          ln -sfn "$PWD/kernel/deps/hostinc" ../xnu-12377-hakios-deps/hostinc
           echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
           7z i | head -n 5
           ipsw version
@@ -85,6 +88,12 @@ jobs:
           /tmp/ld64 -v 2>&1
           rm -f /tmp/ld64
           ../xnu-12377-hakios-deps/host/bin/xnu-clang --version | head -n 1
+
+      - name: Build arm64e libraries (inj26.sh, fail-fast before IPSW)
+        run: |
+          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
+          BUILD=24B119 bash darwin/userland/inj26.sh
+          ls -lh "$IOS/obj/libhakios.dylib"
 
       - name: Download and unpack iOS 27.2 (24B119, iPhone12,1) IPSW
         run: |
@@ -113,10 +122,9 @@ jobs:
           touch "$IOS/dyld-strip/.done"
           ls -lh "$IOS/dyld-strip"
 
-      - name: Build arm64e libraries, root26-darwin.apfs, root26-dsu.apfs, and flashboot.apfs
+      - name: Build root26-darwin.apfs, root26-dsu.apfs, and flashboot.apfs
         run: |
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
-          bash darwin/userland/inj26.sh
           bash darwin/userland/root26-darwin.sh
           CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
           LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
