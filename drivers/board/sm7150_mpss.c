@@ -3148,6 +3148,7 @@ wlfw_smmu_dump(bool setup)
 
 static volatile uint32_t *g_smmu;
 static int g_smmu_bank = -1;
+static uint32_t g_smmu_cbo;
 static volatile uint64_t *g_smmu_tab;           /* the bank's four 4 KiB tables: +0 identity L1, +0x1000 L0, +0x2000 sink L1, +0x3000 sink L2 */
 static uint64_t g_smmu_tab_pa;
 static uint8_t *g_sink;                         /* 2 MiB of host memory standing in for whatever the firmware writes to */
@@ -3206,9 +3207,10 @@ wlfw_smmu_identity(uint32_t sid)
 	uint32_t idr0, idr1, idr2, nsmr, ncb, page, cb_base, pasize, smr_i = ~0u, free_smr = ~0u;
 	uint8_t used[128] = { 0 };
 	int cb = g_smmu_bank;
+	uint32_t smmu_sz = is_sdm845() ? 0x80000u : 0x100000u;
 
 	if (g_smmu == NULL) {
-		g_smmu = (volatile uint32_t *)ml_io_map_unmappable(APPS_SMMU, 0x100000, WIMG_IO);
+		g_smmu = (volatile uint32_t *)ml_io_map_unmappable(APPS_SMMU, smmu_sz, WIMG_IO);
 		if (g_smmu == NULL) {
 			return false;
 		}
@@ -3266,7 +3268,7 @@ wlfw_smmu_identity(uint32_t sid)
 		for (int n = (int)ncb - 1; n >= 0 && tries < 3; n--) {
 			uint32_t cbo = cb_base + (uint32_t)n * page;
 
-			if (used[n] || cbo + page > 0x100000) {
+			if (used[n] || cbo + page > smmu_sz) {
 				continue;
 			}
 			ev("WLAN SMMU: trying bank %d (sctlr at %#x)", n, cbo);
@@ -3285,6 +3287,7 @@ wlfw_smmu_identity(uint32_t sid)
 			return false;
 		}
 		g_smmu_bank = cb;
+		g_smmu_cbo = cb_base + (uint32_t)cb * page;
 	}
 	smmu_wr(0xc00 + 4 * smr_i, (uint32_t)cb);                                       /* S2CR: translate, bank */
 	smmu_wr(0x800 + 4 * smr_i, (1u << 31) | sid);                                   /* SMR: valid, exact */
@@ -3886,11 +3889,11 @@ hakios_sm7150_aop_send(const char *msg)
 static void
 wp_sink_map(uint64_t far)
 {
-	uint32_t cbo = 0x80000u + (uint32_t)g_smmu_bank * 0x1000u;
+	uint32_t cbo = g_smmu_cbo;
 	unsigned i0 = (unsigned)((far >> 39) & 0x1ff), i1 = (unsigned)((far >> 30) & 0x1ff), i2 = (unsigned)((far >> 21) & 0x1ff);
 	vm_offset_t m = 0;
 
-	if (g_smmu_tab == NULL || far < (1ull << 39) || g_sink_far) {
+	if (g_smmu == NULL || g_smmu_cbo == 0 || g_smmu_tab == NULL || far < (1ull << 39) || g_sink_far) {
 		return;
 	}
 	if (kmem_alloc_contig(kernel_map, &m, 0x200000, PAGE_MASK, 0, (0x200000 >> PAGE_SHIFT) - 1, KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
@@ -3923,9 +3926,9 @@ wp_sink_map(uint64_t far)
 static void
 wp_fault_check(const char *where)
 {
-	uint32_t cbo = 0x80000u + (uint32_t)g_smmu_bank * 0x1000u, fsr;
+	uint32_t cbo = g_smmu_cbo, fsr;
 
-	if (g_smmu == NULL || g_smmu_bank < 0) {
+	if (g_smmu == NULL || g_smmu_bank < 0 || g_smmu_cbo == 0) {
 		return;
 	}
 	fsr = g_smmu[(cbo + 0x58) / 4];
