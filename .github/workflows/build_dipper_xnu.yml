@@ -187,11 +187,14 @@ jobs:
           ln -sfn /usr/lib/llvm-20/bin/llvm-ar /usr/local/bin/llvm-ar
           ln -sfn /usr/lib/llvm-20/bin/llvm-ranlib /usr/local/bin/llvm-ranlib
           ln -sfn /usr/lib/llvm-20/bin/llvm-strip /usr/local/bin/llvm-strip
+          ln -sfn /usr/lib/llvm-20/bin/llvm-as /usr/local/bin/llvm-as
       - name: Run host unit tests (CHIP=630)
-        run: make -C components/metal/plugin test CHIP=630 -j"$(nproc)"
+        run: |
+          export PATH="/usr/lib/llvm-20/bin:$PATH"
+          make -C components/metal/plugin test CHIP=630 -j"$(nproc)"
       - name: Build HakiosMetal.bundle (arm64e, CHIP=630)
         run: |
-          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
+          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:/usr/lib/llvm-20/bin:$PATH"
           mkdir -p "$IOS/obj"
           bash darwin/userland/metal.sh
           mkdir -p out/HakiosMetal.bundle
