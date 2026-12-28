@@ -4321,7 +4321,8 @@ static bool
 dpu_smmu_open(void)
 {
 	const struct hakios_board *board = hakios_board();
-	struct block smmu = { "apps smmu", board->smmu.apps, 0x100000 };
+	uint32_t smmu_size = (board != NULL && board->soc != NULL && strcmp(board->soc, "sdm845") == 0) ? 0x80000u : 0x100000u;
+	struct block smmu = { "apps smmu", board->smmu.apps, smmu_size };
 	uint32_t idr0, idr1, page, pages, matches, cb;
 	vm_offset_t context;
 
@@ -4340,7 +4341,8 @@ dpu_smmu_open(void)
 	page = idr1 >> 31 ? 0x10000 : 0x1000;
 	pages = 2u << (idr1 >> 28 & 7);
 	matches = idr0 & 0xff;
-	if (2 * pages * page != 0x100000 || (rd(smmu.base + SMMU_SCR0) & 1u << 3)) {
+	if ((2 * pages * page != 0x80000u && 2 * pages * page != 0x100000u) || 2 * pages * page > smmu_size ||
+	    (rd(smmu.base + SMMU_SCR0) & 1u << 3)) {
 		return false;                   /* (the layout is not the one read here) */
 	}
 	uint32_t target_stream = dpu_stream_id();

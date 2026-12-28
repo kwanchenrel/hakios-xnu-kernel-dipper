@@ -194,7 +194,8 @@ cmdpanel_has_intf_tear(const struct hakios_board *board)
 static bool
 tearcheck_program(const struct hakios_board *board, vm_offset_t block)
 {
-	uint32_t vdisplay = arg("panel_vdisplay", 2340), vtotal = arg("panel_vtotal", 2488), fps = arg("panel_fps", 60);
+	uint32_t def_vdisplay = (board->name != NULL && strcmp(board->name, "dipper") == 0) ? 2248u : 2340u;
+	uint32_t vdisplay = arg("panel_vdisplay", def_vdisplay), vtotal = arg("panel_vtotal", 2488), fps = arg("panel_fps", 60);
 	uint32_t hz = arg("panel_vsync_hz", 19200000), pin = arg("panel_te_pin", 10);
 	uint32_t count, line[2];
 
@@ -383,7 +384,9 @@ cp_set_dark(bool dark)
 		__asm__ volatile ("dsb sy" ::: "memory");
 		if (cp_saved_ib != 0) {
 			/* (a transfer that began is let end, as scanout_kick_ar does before it touches the autorefresh) */
-			const uint32_t vdisplay = arg("panel_vdisplay", 2340);
+			const struct hakios_board *b = hakios_board();
+			const uint32_t def_vd = (b != NULL && b->name != NULL && strcmp(b->name, "dipper") == 0) ? 2248u : 2340u;
+			const uint32_t vdisplay = arg("panel_vdisplay", def_vd);
 			uint32_t line, waited = 0;
 
 			while ((line = rd(cp_ib + INTF_TEAR_LINE_COUNT) & 0xffff) > 0 && line < vdisplay && waited < CP_DRAIN_LIMIT_US) {
