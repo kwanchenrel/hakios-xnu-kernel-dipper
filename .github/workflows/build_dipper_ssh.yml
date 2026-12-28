@@ -1,0 +1,73 @@
+name: Build dipper Dropbear SSH binaries (arm64e)
+on:
+  workflow_dispatch:
+
+jobs:
+  ssh-bins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      THEOS: /tmp/theos
+      DARWIN_SDK: /tmp/theos/sdks/iPhoneOS16.5.sdk
+      DARWIN_LD: /nonexistent
+      XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+      LDID: /usr/local/bin/ldid
+      BOARD: none
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set IOS path
+        run: echo "IOS=$(dirname "$PWD")/ios27" >> "$GITHUB_ENV"
+
+      - name: Restore XNU deps and theos cctools/SDK cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ../xnu-12377-hakios-deps
+            /tmp/theos
+          key: xnu-deps-ubuntu24-cctools-v1
+
+      - name: Install tools (LLVM 20, ldid, theos ld64, libtinfo5)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential git curl python3 unzip bzip2 openssh-client libssl-dev zlib1g-dev libncurses6 libtinfo6 libxml2 wget gnupg lsb-release software-properties-common
+          if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
+            wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+            sudo bash /tmp/llvm.sh 20
+            sudo apt-get install -y -q clang-20 lld-20 llvm-20
+          fi
+          curl -fsSL http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb -o /tmp/libtinfo5.deb
+          sudo dpkg -i /tmp/libtinfo5.deb && rm -f /tmp/libtinfo5.deb
+          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o /tmp/ldid
+          sudo install -m 0755 /tmp/ldid /usr/local/bin/ldid && rm -f /tmp/ldid
+          echo '/tmp/theos/toolchain/linux/iphone/lib' | sudo tee /etc/ld.so.conf.d/theos.conf >/dev/null
+          sudo ldconfig
+          rm -f /tmp/theos/toolchain/linux/iphone/bin/ld
+          printf '%s\n' '#!/bin/sh' 'exec env LD_LIBRARY_PATH="/tmp/theos/toolchain/linux/iphone/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /tmp/theos/toolchain/linux/iphone/bin/ld64 "$@"' > /tmp/theos/toolchain/linux/iphone/bin/ld
+          chmod +x /tmp/theos/toolchain/linux/iphone/bin/ld
+          mkdir -p ../xnu-12377-hakios-deps/host/bin
+          chmod +x kernel/host/xnu-clang kernel/host/llvm/ld
+          ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
+          ln -sfn xnu-clang ../xnu-12377-hakios-deps/host/bin/xnu-clang++
+          ln -sfn "$PWD/kernel/host/llvm/ld" ../xnu-12377-hakios-deps/host/bin/ld64
+          ln -sfn "$PWD/kernel/deps/hostinc" ../xnu-12377-hakios-deps/hostinc
+          echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
+          cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
+
+      - name: Build dropbear, scp, sh (mksh), and host dropbearconvert
+        run: |
+          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$XNU_CLANG_DIR:$PATH"
+          mkdir -p /tmp/ssh-dummy "$IOS/obj"
+          ssh-keygen -t ed25519 -N "" -f /tmp/ssh-dummy/ssh_host_ed25519_key
+          cp /tmp/ssh-dummy/ssh_host_ed25519_key.pub /tmp/ssh-dummy/authorized_keys
+          SSH_KEYS=/tmp/ssh-dummy bash darwin/userland/ssh.sh
+          rm -rf /tmp/ssh-out && mkdir -p /tmp/ssh-out
+          cp "$IOS/obj/dropbear" "$IOS/obj/scp" "$IOS/obj/sh" /tmp/ssh-out/
+          cp "$PWD/../xnu-12377-hakios-deps/build/ssh/dropbear/host/dropbearconvert" /tmp/ssh-out/
+          ls -lh /tmp/ssh-out/
+
+      - name: Upload Dropbear SSH binaries (no keys)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dipper-ssh-bins
+          path: /tmp/ssh-out/

@@ -76,6 +76,8 @@ extern int hakios_rpmh_rfclk_enable(const char *res);
 extern int hakios_rpmh_vreg_off(const char *res);
 extern int hakios_rpmh_crypto_vote(uint32_t vote);
 extern int hakios_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned n);
+extern int hakios_rpmh_arc_max(const char *const *res, unsigned n);
+static bool aop_send(const char *msg);
 extern int hakios_rpmh_ddr_vote(uint32_t vote, bool send);
 extern uint64_t kvtophys(vm_offset_t va);
 extern kern_return_t thread_terminate(thread_t);
@@ -98,7 +100,14 @@ static const char *g_bdf_names[3] = { "bdwlan-sunfish.bin", NULL, NULL };
 static char g_bdf_override[48];
 
 /* sm7150-google-sunfish.dts: mpss_mem */
-#define MPSS_MEMORY             0x8b000000ull
+static uint64_t g_mpss_addr = 0x8b000000ull;
+#define MPSS_MEMORY             g_mpss_addr
+#ifndef WIMG_IO
+#define WIMG_IO                 0x7u                    /* VM_WIMG_IO: guarded, coherent, not cacheable */
+#endif
+static inline bool is_sdm845(void) { return hakios_board()->rpmh.rsc == 0x179e0000u; }
+static inline uint64_t apcs_pa(void) { return is_sdm845() ? 0x17990000ull : 0x17c00000ull; }
+static inline uint32_t wlan_sid0(void) { return is_sdm845() ? 0x40u : 0x240u; }
 #define MPSS_MEMORY_SIZE        g_mpss_size
 #define PAS_MODEM               4
 #define WIMG_WCOMB              0x6u    /* VM_WIMG_WCOMB: not cacheable | coherent (osfmk/arm/memory_types.h) */
@@ -525,9 +534,354 @@ mpss_assign_rmtfs(void)
 	return result == 0;
 }
 
+/* ---- SDM845 (dipper) qcom_q6v5_mss bring-up (MBA + modem.mdt + segments) ---- */
+#define SDM845_MBA_MEMORY       0x96900000ull
+#define SDM845_MBA_SIZE         0x00200000u
+#define SDM845_MBA_META_OFF     0x00100000u
+#define SDM845_GCC_PHYS         0x00100000ul
+#define SDM845_GCC_SIZE         0x000a0000u
+#define SDM845_GCC_VOTE         0x52004u
+#define SDM845_RMB_PHYS         0x04180000ul
+#define SDM845_Q6_PHYS          0x04080000ul
+#define SDM845_PDC_PHYS         0x0b2e0000ul
+#define SDM845_AOSS_CC_PHYS     0x0c2b0000ul
+#define SDM845_MDT_RELOCATABLE  (1u << 27)
+#define SDM845_PERM_RWX         7u
+
+static inline uint32_t sdm_rd(vm_offset_t a) { return *(volatile uint32_t *)a; }
+static inline void sdm_wr(vm_offset_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+
+static bool
+sdm845_assign_mem(const char *what, uint64_t addr, uint64_t size, uint64_t *owners, bool hlos, bool mss)
+{
+	vm_offset_t page = 0;
+	uint8_t *p;
+	uint32_t *src, *dst;
+	uint64_t *reg, *extra;
+	uint64_t phys, answer = ~0ull, next;
+	uint32_t nsrc = 0, ndst = 0;
+	int32_t result;
+
+	next = (hlos ? (1ull << VMID_HLOS) : 0) | (mss ? (1ull << VMID_MSS_MSA) : 0);
+	if (*owners == next) {
+		return true;
+	}
+	if (kmem_alloc_contig(kernel_map, &page, PAGE_SIZE, PAGE_MASK, 0, 0,
+	    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		hakios_say("mpss: sdm845 assign_mem(%s): out of memory\n", what);
+		return false;
+	}
+	p = (uint8_t *)page;
+	src = (uint32_t *)p;
+	reg = (uint64_t *)(p + 0x40);
+	dst = (uint32_t *)(p + 0x80);
+	extra = (uint64_t *)(p + 0x200);
+	for (unsigned b = 0; b < 64; b++) {
+		if (*owners & (1ull << b)) {
+			src[nsrc++] = b;
+		}
+	}
+	reg[0] = addr;
+	reg[1] = size;
+	for (unsigned b = 0; b < 64; b++) {
+		if (next & (1ull << b)) {
+			dst[ndst * 6 + 0] = b;
+			dst[ndst * 6 + 1] = (b == VMID_HLOS) ? SDM845_PERM_RWX : SCM_PERM_RW;
+			ndst++;
+		}
+	}
+	phys = kvtophys(page);
+	extra[0] = (uint64_t)nsrc * 4u;
+	extra[1] = phys + 0x80;
+	extra[2] = (uint64_t)ndst * 24u;
+	extra[3] = 0;
+	for (int o = 0; o < 512; o += 64) {
+		__asm__ volatile ("dc civac, %0" : : "r" (p + o) : "memory");
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	scm_fifth = phys + 0x200;
+	result = scm("sdm845 assign_mem", SCM_64 | SCM_SIP | SCM_MP_ASSIGN, SCM_ARGS_ASSIGN,
+	    phys + 0x40, 16, phys, &answer);
+	kmem_free(kernel_map, page, PAGE_SIZE);
+	if (result != 0 || answer != 0) {
+		hakios_say("mpss: sdm845 assign_mem(%s %#llx+%#llx) %#llx->%#llx FAILED (%d, %#llx)\n",
+		    what, addr, size, *owners, next, result, answer);
+		return false;
+	}
+	*owners = next;
+	return true;
+}
+
+static bool
+sdm845_gcc_on(vm_offset_t gcc, const char *name, uint32_t en_reg, uint32_t en_bit, uint32_t halt_reg)
+{
+	sdm_wr(gcc + en_reg, sdm_rd(gcc + en_reg) | (1u << en_bit));
+	__asm__ volatile ("dsb sy" ::: "memory");
+	if (halt_reg == 0) {
+		delay_for_interval(5, NSEC_PER_USEC);
+		return true;
+	}
+	for (unsigned t = 0; t < 2000; t++) {
+		if (!(sdm_rd(gcc + halt_reg) & (1u << 31))) {
+			return true;
+		}
+		delay_for_interval(1, NSEC_PER_USEC);
+	}
+	hakios_say("mpss: sdm845 clock %s stuck (halt %#x)\n", name, sdm_rd(gcc + halt_reg));
+	return false;
+}
+
+static int32_t
+sdm845_mba_wait(vm_offset_t rmb, int32_t want, uint32_t ms)
+{
+	int32_t st = 0;
+
+	for (uint32_t t = 0; t < ms; t++) {
+		st = (int32_t)sdm_rd(rmb + 0x0c);
+		if (st == want || st < 0) {
+			return st;
+		}
+		sleep_ms(1);
+	}
+	return st;
+}
+
+static bool
+sdm845_mpss_start(void)
+{
+	static const struct { const char *name; uint32_t en, bit, halt; } clks[7] = {
+		{ "prng_ahb",          SDM845_GCC_VOTE, 13, 0x34004 },
+		{ "mss_cfg_ahb",       0x8a000,          0, 0x8a000 },
+		{ "mss_snoc_axi",      0x8a150,          0, 0x8a150 },
+		{ "mss_q6_memnoc_axi", 0x8a154,          0, 0x8a154 },
+		{ "boot_rom_ahb",      SDM845_GCC_VOTE, 10, 0x38004 },
+		{ "mss_gpll0_div",     SDM845_GCC_VOTE, 17, 0 },
+		{ "mss_mfab_axis",     0x8a004,          0, 0x8a004 },
+	};
+	static const char *const rails[3] = { "cx.lvl", "mx.lvl", "mss.lvl" };
+	struct { uint32_t paddr, filesz, memsz, idx; } seg[64];
+	unsigned nseg = 0;
+	off_t mba_sz = 0, mdt_sz = 0;
+	vm_offset_t mba_buf = 0, mdt_buf = 0, chunk_buf = 0;
+	vm_offset_t gcc = 0, rmb = 0, q6 = 0, pdc = 0, restart = 0, img = 0;
+	uint64_t mba_own = 1ull << VMID_HLOS, mpss_own = 1ull << VMID_HLOS, loaded = 0;
+	uint32_t count, lowest = ~0u, mpss_reloc, boot_addr, val = 0;
+	bool relocate = false, ok = false;
+	int32_t st;
+
+	for (int tries = 0;; tries++) {
+		if (fw_read("mba.mbn", 0, NULL, 0, &mba_sz) == 0 && mba_sz > 0) {
+			break;
+		}
+		if (tries % 10 == 0) {
+			hakios_say("mpss: sdm845 waiting for mba.mbn (try %d)\n", tries);
+		}
+		if (tries >= 30) {
+			hakios_say("mpss: sdm845 mba.mbn not found\n");
+			return false;
+		}
+		sleep_ms(500);
+	}
+	if (fw_read("modem.mdt", 0, NULL, 0, &mdt_sz) != 0 || mdt_sz < 52 + 64 ||
+	    mba_sz > SDM845_MBA_META_OFF || mdt_sz > SDM845_MBA_SIZE - SDM845_MBA_META_OFF) {
+		hakios_say("mpss: sdm845 bad mba/mdt sizes (%lld / %lld)\n", (long long)mba_sz, (long long)mdt_sz);
+		return false;
+	}
+	if (kmem_alloc(kernel_map, &mba_buf, (vm_size_t)mba_sz, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    kmem_alloc(kernel_map, &mdt_buf, (vm_size_t)mdt_sz, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS ||
+	    kmem_alloc(kernel_map, &chunk_buf, 0x40000, KMA_KOBJECT | KMA_ZERO | KMA_DATA, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+		hakios_say("mpss: sdm845 out of memory\n");
+		goto out;
+	}
+	if (fw_read("mba.mbn", 0, (void *)mba_buf, (int)mba_sz, NULL) != 0 ||
+	    fw_read("modem.mdt", 0, (void *)mdt_buf, (int)mdt_sz, NULL) != 0) {
+		hakios_say("mpss: sdm845 failed reading mba.mbn or modem.mdt\n");
+		goto out;
+	}
+	{
+		uint8_t *mdt = (uint8_t *)mdt_buf;
+
+		count = (uint32_t)(mdt[44] | (mdt[45] << 8));
+		if (memcmp(mdt, "\177ELF\1", 5) != 0 || count < 2 || count > 64 || mdt_sz < 52 + 32 * count) {
+			hakios_say("mpss: sdm845 bad modem.mdt ELF32 header (%u)\n", count);
+			goto out;
+		}
+		for (uint32_t i = 0; i < count; i++) {
+			struct elf32_phdr ph;
+
+			memcpy(&ph, mdt + 52 + 32 * i, sizeof(ph));
+			if (!loadable(&ph)) {
+				continue;
+			}
+			relocate |= (ph.flags & SDM845_MDT_RELOCATABLE) != 0;
+			lowest = MIN(lowest, ph.paddr);
+			seg[nseg].paddr = ph.paddr;
+			seg[nseg].filesz = ph.filesz;
+			seg[nseg].memsz = ph.memsz;
+			seg[nseg].idx = i;
+			nseg++;
+		}
+	}
+	mpss_reloc = relocate ? lowest : (uint32_t)MPSS_MEMORY;
+	boot_addr = relocate ? (uint32_t)MPSS_MEMORY : lowest;
+	for (unsigned i = 0; i < nseg; i++) {
+		if (seg[i].paddr < mpss_reloc || (uint64_t)seg[i].paddr - mpss_reloc + seg[i].memsz > MPSS_MEMORY_SIZE ||
+		    seg[i].filesz > seg[i].memsz) {
+			hakios_say("mpss: sdm845 segment %u outside region\n", seg[i].idx);
+			goto out;
+		}
+	}
+	img = ml_io_map_unmappable(SDM845_MBA_MEMORY, SDM845_MBA_SIZE, WIMG_WCOMB);
+	if (!img) {
+		goto out;
+	}
+	memcpy((void *)img, (const void *)mba_buf, (size_t)mba_sz);
+	memcpy((void *)(img + SDM845_MBA_META_OFF), (const void *)mdt_buf, (size_t)mdt_sz);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	ml_io_unmap(img, SDM845_MBA_SIZE);
+	img = 0;
+
+	gcc = ml_io_map_unmappable(SDM845_GCC_PHYS, SDM845_GCC_SIZE, WIMG_IO);
+	rmb = ml_io_map_unmappable(SDM845_RMB_PHYS, 0x1000, WIMG_IO);
+	q6 = ml_io_map_unmappable(SDM845_Q6_PHYS, 0x1000, WIMG_IO);
+	pdc = ml_io_map_unmappable(SDM845_PDC_PHYS, 0x1000, WIMG_IO);
+	restart = ml_io_map_unmappable(SDM845_AOSS_CC_PHYS, 0x1000, WIMG_IO);
+	if (!gcc || !rmb || !q6 || !pdc || !restart) {
+		hakios_say("mpss: sdm845 MMIO map failed\n");
+		goto out;
+	}
+	(void)aop_send("{class: image, res: load_state, name: modem, val: on}");
+	hakios_say("mpss: sdm845 arc_max -> %d\n", hakios_rpmh_arc_max(rails, 3));
+	for (unsigned i = 0; i < 3; i++) {
+		if (!sdm845_gcc_on(gcc, clks[i].name, clks[i].en, clks[i].bit, clks[i].halt)) {
+			goto out;
+		}
+	}
+	/* alt-reset deassert (qcom_q6v5_mss.c) */
+	sdm_wr(pdc + 0x100, sdm_rd(pdc + 0x100) | (1u << 9));
+	sdm_wr(rmb + 0x44, 1);
+	sdm_wr(restart, 1);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	delay_for_interval(300, NSEC_PER_USEC);
+	sdm_wr(restart, 0);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	delay_for_interval(300, NSEC_PER_USEC);
+	sdm_wr(rmb + 0x44, 0);
+	sdm_wr(pdc + 0x100, sdm_rd(pdc + 0x100) & ~(1u << 9));
+	__asm__ volatile ("dsb sy" ::: "memory");
+	for (unsigned i = 3; i < 7; i++) {
+		if (!sdm845_gcc_on(gcc, clks[i].name, clks[i].en, clks[i].bit, clks[i].halt)) {
+			goto out;
+		}
+	}
+	if (!sdm845_assign_mem("mpss", MPSS_MEMORY, MPSS_MEMORY_SIZE, &mpss_own, false, true) ||
+	    !sdm845_assign_mem("mba", SDM845_MBA_MEMORY, SDM845_MBA_SIZE, &mba_own, false, true)) {
+		goto out;
+	}
+	sdm_wr(rmb + 0x00, (uint32_t)SDM845_MBA_MEMORY);
+	sdm_wr(q6 + 0x3c, sdm_rd(q6 + 0x3c) | 1u);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	for (unsigned t = 0; t < 2000 && (sdm_rd(q6 + 0x3c) & (1u << 31)); t++) {
+		delay_for_interval(1, NSEC_PER_USEC);
+	}
+	if (sdm_rd(q6 + 0x3c) & (1u << 31)) {
+		hakios_say("mpss: sdm845 QDSP6SS sleep clock stuck off\n");
+		goto out;
+	}
+	sdm_wr(q6 + 0x400, 1);
+	sdm_wr(q6 + 0x404, 1);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	for (unsigned t = 0; t < 2000 && !(sdm_rd(rmb + 0x40) & 1u); t++) {
+		delay_for_interval(10, NSEC_PER_USEC);
+	}
+	for (unsigned t = 0; t < 1000 && sdm_rd(rmb + 0x04) == 0; t++) {
+		sleep_ms(1);
+	}
+	val = sdm_rd(rmb + 0x04);
+	hakios_say("mpss: sdm845 MSS_STATUS %#x PBL_STATUS %#x\n", sdm_rd(rmb + 0x40), val);
+	if (val != 1) {
+		goto out;
+	}
+	st = 0;
+	for (unsigned t = 0; t < 5000 && (st = (int32_t)sdm_rd(rmb + 0x0c)) == 0; t++) {
+		sleep_ms(1);
+	}
+	hakios_say("mpss: sdm845 MBA_STATUS %d\n", st);
+	if (st != 1 && st != 2) {
+		goto out;
+	}
+	sdm_wr(rmb + 0x18, 0);
+	sdm_wr(rmb + 0x10, (uint32_t)(SDM845_MBA_MEMORY + SDM845_MBA_META_OFF));
+	sdm_wr(rmb + 0x08, 1);
+	st = sdm845_mba_wait(rmb, 3, 2000);
+	hakios_say("mpss: sdm845 meta auth MBA_STATUS %d (want 3)\n", st);
+	if (st != 3) {
+		goto out;
+	}
+	if (!sdm845_assign_mem("mpss", MPSS_MEMORY, MPSS_MEMORY_SIZE, &mpss_own, true, false) ||
+	    !sdm845_assign_mem("mpss", MPSS_MEMORY, MPSS_MEMORY_SIZE, &mpss_own, true, true)) {
+		goto out;
+	}
+	for (unsigned i = 0; i < nseg; i++) {
+		char name[24];
+
+		snprintf(name, sizeof(name), "modem.b%02u", seg[i].idx);
+		for (uint32_t at = 0; at < seg[i].memsz; at += 0x40000) {
+			uint32_t take = MIN(0x40000u, seg[i].memsz - at);
+			uint32_t from = at < seg[i].filesz ? MIN(take, seg[i].filesz - at) : 0;
+
+			if (from > 0 && fw_read(name, (off_t)at, (void *)chunk_buf, (int)from, NULL) != 0) {
+				hakios_say("mpss: sdm845 read error %s+%#x\n", name, at);
+				goto out;
+			}
+			if (take > from) {
+				memset((uint8_t *)chunk_buf + from, 0, take - from);
+			}
+			mpss_write((uint64_t)(seg[i].paddr - mpss_reloc) + at, (const uint8_t *)chunk_buf, take);
+		}
+		loaded += seg[i].memsz;
+		if (sdm_rd(rmb + 0x18) == 0) {
+			sdm_wr(rmb + 0x14, boot_addr);
+			sdm_wr(rmb + 0x08, 2);
+		}
+		sdm_wr(rmb + 0x18, (uint32_t)loaded);
+		st = (int32_t)sdm_rd(rmb + 0x0c);
+		if (st < 0) {
+			hakios_say("mpss: sdm845 MBA rejected seg %u (st=%d)\n", seg[i].idx, st);
+			goto out;
+		}
+	}
+	hakios_say("mpss: sdm845 loaded %u segments (%llu bytes)\n", nseg, (unsigned long long)loaded);
+	if (!sdm845_assign_mem("mpss", MPSS_MEMORY, MPSS_MEMORY_SIZE, &mpss_own, false, true)) {
+		goto out;
+	}
+	st = sdm845_mba_wait(rmb, 4, 10000);
+	hakios_say("mpss: sdm845 auth_complete MBA_STATUS %d (want 4)\n", st);
+	if (st != 4) {
+		goto out;
+	}
+	hakios_say("mpss: sdm845 rmtfs shared: %s\n", mpss_assign_rmtfs() ? "yes" : "NO");
+	ok = true;
+	hakios_say("mpss: SDM845 MODEM AUTHENTICATED AND STARTED\n");
+out:
+	if (img)     { ml_io_unmap(img, SDM845_MBA_SIZE); }
+	if (gcc)     { ml_io_unmap(gcc, SDM845_GCC_SIZE); }
+	if (rmb)     { ml_io_unmap(rmb, 0x1000); }
+	if (q6)      { ml_io_unmap(q6, 0x1000); }
+	if (pdc)     { ml_io_unmap(pdc, 0x1000); }
+	if (restart) { ml_io_unmap(restart, 0x1000); }
+	if (mba_buf)   { kmem_free(kernel_map, mba_buf, (vm_size_t)mba_sz); }
+	if (mdt_buf)   { kmem_free(kernel_map, mdt_buf, (vm_size_t)mdt_sz); }
+	if (chunk_buf) { kmem_free(kernel_map, chunk_buf, 0x40000); }
+	return ok;
+}
+
 static bool
 mpss_start(void)
 {
+	if (is_sdm845()) {
+		return sdm845_mpss_start();
+	}
 	struct elf32_phdr segment;
 	vm_offset_t page = 0, chunk = 0;
 	uint8_t *mdt;
@@ -777,7 +1131,7 @@ struct smp2p_smem_item {
 static void
 sweet_apcs_kick(uint32_t bit)
 {
-	volatile uint32_t *apcs = (volatile uint32_t *)ml_io_map_unmappable(0x17c00000, PAGE_SIZE, WIMG_WCOMB);
+	volatile uint32_t *apcs = (volatile uint32_t *)ml_io_map_unmappable(apcs_pa(), PAGE_SIZE, WIMG_WCOMB);
 	if (apcs) {
 		apcs[3] = (1u << bit);
 		__asm__ volatile ("dsb sy" ::: "memory");
@@ -2368,6 +2722,100 @@ sweet_tftp_pump(void)
  * asks where a service runs ("wlan/fw", "kernel/elf_loader", "tms/servreg" ...); the answer is the table of
  * qcom_pd_mapper.c for the sm7150: domain name, QMI instance id; every domain also hosts "tms/servreg".
  */
+#define SRN_SERVICE             66u
+#define SRN_INSTANCE            180u
+#define SRN_CLIENT_PORT         104u
+#define SRN_REGISTER_LISTENER   0x20u
+#define SRN_STATE_UPDATED_IND   0x22u
+#define SRN_SET_ACK             0x23u
+static uint16_t g_srn_txn;
+
+static unsigned
+srn_tlv(uint8_t *b, unsigned n, uint8_t type, const void *v, unsigned len)
+{
+	b[n] = type;
+	b[n + 1] = (uint8_t)len;
+	b[n + 2] = (uint8_t)(len >> 8);
+	memcpy(b + n + 3, v, len);
+	return n + 3 + len;
+}
+
+static void
+sdm845_srn_listen(uint32_t node, uint32_t port)
+{
+	static const char domain[] = "msm/modem/wlan_pd";
+	uint8_t pkt[7 + 64], one = 1;
+	uint16_t txn = ++g_srn_txn;
+	unsigned len = 0;
+
+	len = srn_tlv(pkt + 7, len, 0x01, &one, 1);
+	len = srn_tlv(pkt + 7, len, 0x02, domain, (unsigned)sizeof(domain) - 1);
+	pkt[0] = 0;
+	pkt[1] = (uint8_t)txn;
+	pkt[2] = (uint8_t)(txn >> 8);
+	pkt[3] = (uint8_t)SRN_REGISTER_LISTENER;
+	pkt[4] = (uint8_t)(SRN_REGISTER_LISTENER >> 8);
+	pkt[5] = (uint8_t)len;
+	pkt[6] = (uint8_t)(len >> 8);
+	(void)tftp_send_to(node, port, SRN_CLIENT_PORT, pkt, 7 + len);
+	hakios_say("mpss: sdm845 servreg-notifier listen %s -> %u:%u\n", domain, node, port);
+}
+
+static void
+sdm845_srn_handle(const struct qrtr_hdr_v1 *qh, const uint8_t *d, uint32_t length)
+{
+	uint16_t msg, total, txn = 0;
+	uint32_t state = 0;
+	char name[65] = "";
+	unsigned at = 7;
+
+	if (length < 7) {
+		return;
+	}
+	msg = (uint16_t)(d[3] | (d[4] << 8));
+	total = (uint16_t)(d[5] | (d[6] << 8));
+	if (7u + total > length) {
+		total = (uint16_t)(length - 7);
+	}
+	if (d[0] == 4 && msg == SRN_STATE_UPDATED_IND) {
+		while (at + 3 <= 7u + total) {
+			uint16_t l = (uint16_t)(d[at + 1] | (d[at + 2] << 8));
+			const uint8_t *v = d + at + 3;
+
+			if (at + 3 + l > 7u + total) {
+				break;
+			}
+			if (d[at] == 0x01 && l >= 4) {
+				state = (uint32_t)(v[0] | (v[1] << 8) | (v[2] << 16) | ((uint32_t)v[3] << 24));
+			} else if (d[at] == 0x02 && l >= 1) {
+				unsigned n = l > 64 ? 64 : l;
+				memcpy(name, v, n);
+				name[n] = 0;
+			} else if (d[at] == 0x03 && l >= 2) {
+				txn = (uint16_t)(v[0] | (v[1] << 8));
+			}
+			at += 3 + l;
+		}
+		hakios_say("mpss: sdm845 servreg %s state=%#x txn=%u -> ACK\n", name, state, txn);
+		{
+			uint8_t pkt[7 + 96];
+			uint16_t atxn = ++g_srn_txn;
+			unsigned len = srn_tlv(pkt + 7, 0, 0x01, name, (unsigned)strlen(name));
+			len = srn_tlv(pkt + 7, len, 0x02, &txn, 2);
+			pkt[0] = 0;
+			pkt[1] = (uint8_t)atxn;
+			pkt[2] = (uint8_t)(atxn >> 8);
+			pkt[3] = (uint8_t)SRN_SET_ACK;
+			pkt[4] = (uint8_t)(SRN_SET_ACK >> 8);
+			pkt[5] = (uint8_t)len;
+			pkt[6] = (uint8_t)(len >> 8);
+			(void)tftp_send_to(qh->src_node_id, qh->src_port_id, SRN_CLIENT_PORT, pkt, 7 + len);
+		}
+	} else if (d[0] == 2) {
+		hakios_say("mpss: sdm845 servreg resp msg=%#x len=%u\n", msg, length);
+	}
+}
+
 #define SERVREG_LOC_PORT        64
 #define SERVREG_LOC_GET_DOMAINS 0x21
 
@@ -2659,7 +3107,7 @@ wlfw_smmu_dump(bool setup)
 		}
 		if (smr >> 31) {
 			valid++;
-			if (valid <= 40 || (smr & 0x7fff) == 0x240) {
+			if (valid <= 40 || (smr & 0x7fff) == wlan_sid0()) {
 				ev("WLAN SMMU: smr%u %#x s2cr%u %#x", i, smr, i, s2cr);
 			}
 		}
@@ -2668,7 +3116,7 @@ wlfw_smmu_dump(bool setup)
 	if (setup && free_smr != ~0u) {
 		/* wlanprobe=4: stream 0x240/0x241 unmatched faults (scr0.USFCFG): give it a bypass entry (S2CR type 1) */
 		g[(0xc00 + 4 * free_smr) / 4] = 0x10000;
-		g[(0x800 + 4 * free_smr) / 4] = 0x80000000u | (0x1u << 16) | 0x240;
+		g[(0x800 + 4 * free_smr) / 4] = 0x80000000u | (0x1u << 16) | wlan_sid0();
 		__asm__ volatile ("dsb sy" ::: "memory");
 		ev("WLAN SMMU: wrote smr%u -> reads %#x s2cr %#x, sgfsr %#x", free_smr, g[(0x800 + 4 * free_smr) / 4],
 		    g[(0xc00 + 4 * free_smr) / 4], g[0x48 / 4]);
@@ -3368,7 +3816,7 @@ aop_send(const char *msg)
 
 	if (g_aop == NULL) {
 		g_aop = (volatile uint32_t *)ml_io_map_unmappable(AOP_MSGRAM, 0x1000, WIMG_IO);
-		g_apcs = (volatile uint32_t *)ml_io_map_unmappable(0x17c00000, 0x1000, WIMG_IO);
+		g_apcs = (volatile uint32_t *)ml_io_map_unmappable(apcs_pa(), 0x1000, WIMG_IO);
 		if (g_aop == NULL || g_apcs == NULL) {
 			g_aop = NULL;
 			return false;
@@ -3500,7 +3948,7 @@ wlfw_ce_rx_test(volatile uint32_t *regs)
 	const struct { unsigned ce, n, ring, bufs; } rx[2] = { { 2, 64, 0, 0x4000 }, { 1, 32, 0x800, 0x24000 } };
 	unsigned waited, hits = 0;
 
-	if (!wlfw_smmu_identity(0x240) || !wlfw_smmu_identity(0x241)) {
+	if (!wlfw_smmu_identity(wlan_sid0()) || !wlfw_smmu_identity(wlan_sid0() + 1)) {
 		ev("WLAN CE: SMMU not set up, stopping");
 		return;
 	}
@@ -8242,7 +8690,7 @@ wlfw_wmi_bringup(volatile uint32_t *regs)
 		wlan_rails_on();
 		ew_if_create();
 	}
-	if (!wlfw_smmu_identity(0x240) || !wlfw_smmu_identity(0x241)) {
+	if (!wlfw_smmu_identity(wlan_sid0()) || !wlfw_smmu_identity(wlan_sid0() + 1)) {
 		ev("WMI: SMMU not set up");
 		return;
 	}
@@ -9719,6 +10167,9 @@ sweet_glink_poll(void)
 					note("[QRTR svc %u inst %#x port %u]",
 					    cp->server.service, cp->server.instance, cp->server.port);
 					ev("QRTR new server %u inst %#x port %u", cp->server.service, cp->server.instance, cp->server.port);
+					if (is_sdm845() && cp->server.service == SRN_SERVICE && (cp->server.instance & 0xffffu) == SRN_INSTANCE) {
+						sdm845_srn_listen(cp->server.node, cp->server.port);
+					}
 					if (cp->server.service == WLFW_SERVICE) {
 						sweet_wlfw_server(ch, cp->server.node, cp->server.port);
 					}
@@ -9748,6 +10199,8 @@ sweet_glink_poll(void)
 						/* the chunk is padded to 4 bytes: the QRTR size is the payload's length */
 						gps_handle(payload + sizeof(*qhdr),
 						    MIN(qhdr->size, MIN(tdata.chunk_size, (uint32_t)sizeof(payload)) - (uint32_t)sizeof(*qhdr)));
+					} else if (qhdr->dst_port_id == SRN_CLIENT_PORT) {
+						sdm845_srn_handle(qhdr, payload + sizeof(*qhdr), tdata.chunk_size - (uint32_t)sizeof(*qhdr));
 					} else if (qhdr->dst_port_id == SERVREG_LOC_PORT) {
 						sweet_servreg_loc_handle(ch, qhdr, payload + sizeof(*qhdr), tdata.chunk_size - (uint32_t)sizeof(*qhdr));
 					} else if (qhdr->dst_port_id >= TFTP_PORT && qhdr->dst_port_id <= TFTP_PORT + TFTP_XFERS) {
@@ -10237,6 +10690,9 @@ wcn3990_board_setup(void)
 	uint64_t lowdma = 0;
 	uint32_t low_mb = 0;
 
+	if (is_sdm845()) {
+		g_mpss_addr = 0x8e400000ull;
+	}
 	g_fw_partition = b->wcn3990.firmware_partition;
 	if (b->wcn3990.mpss_size) {
 		g_mpss_size = b->wcn3990.mpss_size;

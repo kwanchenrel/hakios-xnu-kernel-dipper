@@ -32,6 +32,7 @@ int hakios_rpmh_ddr_vote(uint32_t vote, bool send);
 int hakios_rpmh_crypto_vote(uint32_t vote);
 int hakios_rpmh_crypto_vote_video(uint32_t vote);
 int hakios_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned n);
+int hakios_rpmh_arc_max(const char *const *res, unsigned n);
 
 /* Live downstream DT has two positional reg entries, no reg-names. */
 #define RH_RSC_PA       0x18220000u
@@ -122,16 +123,21 @@ rh_range(uint32_t off, uint32_t size)
 static int
 rh_map(void)
 {
+	const struct hakios_board *b = hakios_board();
+	uint32_t rsc_pa = b->rpmh.rsc ? b->rpmh.rsc : RH_RSC_PA;
+	uint32_t tcs_pa = b->rpmh.rsc ? (b->rpmh.rsc + b->rpmh.tcs_offset) : RH_TCS_PA;
+	bool direct_db = (b->rpmh.cmd_db != 0 && b->rpmh.cmd_db_size != 0);
+
 	if (!rh_rsc) {
-		rh_rsc = ml_io_map(RH_RSC_PA, 0x100);
+		rh_rsc = ml_io_map(rsc_pa, 0x100);
 	}
 	if (!rh_tcs) {
-		rh_tcs = ml_io_map(RH_TCS_PA, RH_TCS_SIZE);
+		rh_tcs = ml_io_map(tcs_pa, RH_TCS_SIZE);
 	}
-	if (!rh_dict) {
+	if (!direct_db && !rh_dict) {
 		rh_dict = ml_io_map(RH_DICT_PA, 8);
 	}
-	if (!rh_rsc || !rh_tcs || !rh_dict) {
+	if (!rh_rsc || !rh_tcs || (!direct_db && !rh_dict)) {
 		printf("rpmh: RSC/locator mapping failed\n");
 		return ENOMEM;
 	}
@@ -142,7 +148,7 @@ rh_map(void)
 	unsigned count = (config >> (6u * RH_DRV)) & 0x3fu;
 	rh_ncpt = (config >> 27) & 0x1fu;
 	printf("rpmh: rsc=%#x tcs=%#x DRV=%u id=%#x solver=%#x config=%#x TCS=%u ncpt=%u\n",
-	    RH_RSC_PA, RH_TCS_PA, RH_DRV, id, solver, config, count, rh_ncpt);
+	    rsc_pa, tcs_pa, RH_DRV, id, solver, config, count, rh_ncpt);
 	/* This client implements the pre-v3 layout only; do not guess v3 offsets. */
 	if ((major != 1 && major != 2) || config == 0xffffffffu ||
 	    solver == 0xffffffffu || count < RH_NORMAL_N ||
@@ -151,9 +157,17 @@ rh_map(void)
 		return ENODEV;
 	}
 	if (!rh_db) {
-		uint32_t pa = rh_read(rh_dict, 0);
-		uint32_t size = rh_read(rh_dict, 4);
-		printf("rpmh: cmd-db locator=%#x pa=%#x size=%#x\n", RH_DICT_PA, pa, size);
+		uint32_t pa, size;
+
+		if (direct_db) {
+			pa = b->rpmh.cmd_db;
+			size = b->rpmh.cmd_db_size;
+			printf("rpmh: cmd-db direct pa=%#x size=%#x\n", pa, size);
+		} else {
+			pa = rh_read(rh_dict, 0);
+			size = rh_read(rh_dict, 4);
+			printf("rpmh: cmd-db locator=%#x pa=%#x size=%#x\n", RH_DICT_PA, pa, size);
+		}
 		/* Firmware supplies the reserved RAM address; never scan physical RAM. */
 		if (pa < 0x80000000u || (pa & 3u) || (size & 3u) ||
 		    size < RH_DB_HEADER || size > RH_DB_MAX ||
@@ -617,6 +631,92 @@ hakios_rpmh_arc_votes(const char *const *res, const uint32_t *level, unsigned n)
 	}
 out:
 	printf("rpmh: rail votes (%s %u, ...): %s (errno %d)\n", res[0], level[0], error ? "FAILED" : "ok", error);
+	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
+	return error;
+}
+
+/*
+ * Vote ARC rails to their highest cmd-db level index (used by SDM845 MSS bring-up: cx.lvl, mx.lvl, mss.lvl).
+ */
+int
+hakios_rpmh_arc_max(const char *const *res, unsigned n)
+{
+	uint32_t addresses[3] = {0, 0, 0};
+	uint32_t levels[3] = {0, 0, 0};
+	int error;
+
+	if (n == 0 || n > 3) {
+		return EINVAL;
+	}
+	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
+		return EBUSY;
+	}
+	error = EIO;
+	if (rh_poisoned) {
+		printf("rpmh: previous uncertain transaction; refusing further access\n");
+		goto out;
+	}
+	error = rh_map();
+	for (unsigned k = 0; !error && k < n; k++) {
+		uint32_t key[2] = {0, 0};
+		bool found = false;
+
+		for (unsigned b = 0; b < 8 && res[k][b]; b++) {
+			key[b / 4] |= (uint32_t)(uint8_t)res[k][b] << (8u * (b % 4));
+		}
+		for (unsigned i = 0; i < 8 && !found; i++) {
+			uint32_t h = 8u + 16u * i;
+			unsigned slave = rh_db16(h);
+			uint32_t entries, aux;
+			unsigned count;
+
+			if (!slave) {
+				break;
+			}
+			if (slave != RH_ARC) {
+				continue;
+			}
+			entries = RH_DB_HEADER + rh_db16(h + 2);
+			aux = RH_DB_HEADER + rh_db16(h + 4);
+			count = rh_db16(h + 6);
+			if ((entries & 3u) || !rh_range(entries, count * RH_DB_ENTRY)) {
+				continue;
+			}
+			for (unsigned j = 0; j < count && j < 512; j++) {
+				uint32_t e = entries + RH_DB_ENTRY * j;
+
+				if (rh_read(rh_db, e) == key[0] && rh_read(rh_db, e + 4) == key[1]) {
+					uint32_t aux_len = rh_db16(e + 20);
+					uint32_t aux_off = rh_db16(e + 22);
+					uint32_t top = 0;
+
+					addresses[k] = rh_read(rh_db, e + 16);
+					if (rh_range(aux + aux_off, aux_len)) {
+						for (unsigned l = 0; l < aux_len / 2u && l < 16; l++) {
+							uint16_t val = rh_db16(aux + aux_off + 2u * l);
+							if (l > 0 && val == 0) {
+								break;
+							}
+							top = l;
+						}
+					}
+					levels[k] = top;
+					found = true;
+					printf("rpmh: arc_max %s addr=%#x top_idx=%u\n", res[k], addresses[k], top);
+					break;
+				}
+			}
+		}
+		if (!found) {
+			printf("rpmh: arc_max: %s not found in cmd-db\n", res[k]);
+			error = ENOENT;
+		}
+	}
+	if (!error) {
+		error = rh_send_shared(addresses, levels, n, "arc max");
+	}
+out:
+	printf("rpmh: arc_max (%s, ...): %s (errno %d)\n", res[0], error ? "FAILED" : "ok", error);
 	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
 	return error;
 }

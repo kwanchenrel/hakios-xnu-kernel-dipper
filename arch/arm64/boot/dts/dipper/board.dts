@@ -6,7 +6,7 @@
 	description = "Xiaomi Mi 8 (dipper)";
 	soc = "sdm845";
 
-	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh";
+	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990";
 
 	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
 	backlight {
@@ -15,7 +15,7 @@
 		min = <1>;
 		max = <1023>;
 		bytes = <2>;
-		byte-order = "lsb-first";
+		byte-order = "msb-first";
 	};
 
 	buttons {
@@ -28,6 +28,17 @@
 	rtc {
 		peripheral = <0x060>;
 		name = "the PM8998's RTC";
+	};
+
+	wcn3990 {
+		mpss-size = <0x07800000>;
+		msa = <0x8c100000>;
+		msa-size = <0x00100000>;
+		rmtfs-size = <0x00600000>;
+		bdf = "bdwlan.b%02x", "bdwlan.bin";
+		rails = "ldoa5", "ldoa7", "ldoa17", "ldoa25";
+		rail-mv = <800 1800 1300 3300>;
+		firmware-partition = "modem";
 	};
 
 	mic {
