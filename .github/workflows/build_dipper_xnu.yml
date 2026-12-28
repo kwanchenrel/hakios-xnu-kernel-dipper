@@ -74,15 +74,17 @@ jobs:
             rm -f /tmp/iPhoneOS16.5.sdk.tar.xz
           fi
           /usr/lib/llvm-20/bin/clang --version | head -n 1
-          if head -c 2 /tmp/theos/toolchain/linux/iphone/bin/ld | grep -q '#!'; then
-            cat /tmp/theos/toolchain/linux/iphone/bin/ld
-            if [ -x /tmp/theos/toolchain/linux/iphone/bin/ld64 ]; then
-              ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld64 /tmp/theos/toolchain/linux/iphone/bin/ld
-            else
-              REAL_LD=$(find /tmp/theos/toolchain/linux/iphone/bin -maxdepth 1 -type f \( -name 'ld64' -o -name '*-ld' -o -name '*-ld64' \) | head -n 1)
-              [ -n "$REAL_LD" ] && ln -sf "$REAL_LD" /tmp/theos/toolchain/linux/iphone/bin/ld
+          echo '/tmp/theos/toolchain/linux/iphone/lib' | sudo tee /etc/ld.so.conf.d/theos.conf >/dev/null
+          sudo ldconfig
+          rm -f /tmp/theos/toolchain/linux/iphone/bin/ld
+          printf '%s\n' '#!/bin/sh' 'exec env LD_LIBRARY_PATH="/tmp/theos/toolchain/linux/iphone/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /tmp/theos/toolchain/linux/iphone/bin/ld64 "$@"' > /tmp/theos/toolchain/linux/iphone/bin/ld
+          chmod +x /tmp/theos/toolchain/linux/iphone/bin/ld
+          for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+            f="/tmp/theos/toolchain/linux/iphone/bin/$t"
+            if [ -f "$f" ] && head -c 2 "$f" | grep -q '#!'; then
+              sed -i 's|\$(dirname "\$0")|/tmp/theos/toolchain/linux/iphone/bin|g' "$f"
             fi
-          fi
+          done
           ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld /tmp/ld64
           /tmp/ld64 -v 2>&1
           rm -f /tmp/ld64
