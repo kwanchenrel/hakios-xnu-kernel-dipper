@@ -6,7 +6,7 @@
 	description = "Xiaomi Mi 8 (dipper)";
 	soc = "sdm845";
 
-	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630";
+	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630", "display-scan";
 
 	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
 	backlight {
@@ -59,5 +59,13 @@
 		fastboot-product = "dipper";
 		cpus = <8>;
 		bootargs = "cpufreq=1", "backlight=1";
+	};
+
+	storage {
+		type-guid = "0fc63daf-8483-4772-8e79-3d69d8477de4";
+		unique-guid = "793501b3-4f84-4006-a990-2b54db663e68";
+		first-lba = <22173696>;
+		last-lba = <30038010>;
+		write-first = <1572864>;
 	};
 };

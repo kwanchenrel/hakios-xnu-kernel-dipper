@@ -172,6 +172,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			rd1_pa = res_pa;
 			rd1_size = res_size;
 		}
+	} else if (pi.ramdisk0_size != 0) {
+		rd1_pa = rd_pa + rd_size;
+		rd1_size = (pi.ramdisk0_size + PAGE_SIZE_MAX - 1) & ~(PAGE_SIZE_MAX - 1);
 	}
 	/* everything up to topOfKernelData is the kernel's static region: it must cover both images */
 	uint64_t dt_pa = rd1_size != 0 ? rd1_pa + rd1_size : rd_pa + rd_size;
@@ -204,7 +207,13 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("ramdisk at pa %x size %x\n", rd_pa, rd_size);
 	}
 	if (rd1_size != 0) {
-		print("resident image at pa %x size %x: it is the root (md0), the payload ramdisk is md1\n", rd1_pa, rd1_size);
+		if (resident_rd_size == 0 && pi.ramdisk0_size != 0) {
+			memset((void *)rd1_pa, 0, rd1_size);
+			memcpy((void *)rd1_pa, pi.ramdisk0, pi.ramdisk0_size);
+			print("ramdisk0 at pa %x size %x: it is the root (md0), the payload ramdisk is md1\n", rd1_pa, rd1_size);
+		} else {
+			print("resident image at pa %x size %x: it is the root (md0), the payload ramdisk is md1\n", rd1_pa, rd1_size);
+		}
 	}
 
 	/* "bootcpu=N" among the kernel's arguments: run it on core N (see run_on_other_cpu) */
