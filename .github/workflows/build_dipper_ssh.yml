@@ -19,7 +19,7 @@ jobs:
       - name: Set IOS path
         run: echo "IOS=$(dirname "$PWD")/ios27" >> "$GITHUB_ENV"
 
-      - name: Restore XNU deps and theos cctools/SDK cache
+      - name: Restore XNU deps and theos SDK cache
         uses: actions/cache@v4
         with:
           path: |
@@ -27,7 +27,7 @@ jobs:
             /tmp/theos
           key: xnu-deps-ubuntu24-cctools-v1
 
-      - name: Install tools (LLVM 20, ldid, theos ld64, libtinfo5)
+      - name: Install tools (LLVM 20, ldid, iPhoneOS16.5.sdk)
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential git curl python3 unzip bzip2 openssh-client libssl-dev zlib1g-dev libncurses6 libtinfo6 libxml2 wget gnupg lsb-release software-properties-common
@@ -36,15 +36,14 @@ jobs:
             sudo bash /tmp/llvm.sh 20
             sudo apt-get install -y -q clang-20 lld-20 llvm-20
           fi
-          curl -fsSL http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb -o /tmp/libtinfo5.deb
-          sudo dpkg -i /tmp/libtinfo5.deb && rm -f /tmp/libtinfo5.deb
           curl -fsSL https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o /tmp/ldid
           sudo install -m 0755 /tmp/ldid /usr/local/bin/ldid && rm -f /tmp/ldid
-          echo '/tmp/theos/toolchain/linux/iphone/lib' | sudo tee /etc/ld.so.conf.d/theos.conf >/dev/null
-          sudo ldconfig
-          rm -f /tmp/theos/toolchain/linux/iphone/bin/ld
-          printf '%s\n' '#!/bin/sh' 'exec env LD_LIBRARY_PATH="/tmp/theos/toolchain/linux/iphone/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /tmp/theos/toolchain/linux/iphone/bin/ld64 "$@"' > /tmp/theos/toolchain/linux/iphone/bin/ld
-          chmod +x /tmp/theos/toolchain/linux/iphone/bin/ld
+          if [ ! -d /tmp/theos/sdks/iPhoneOS16.5.sdk/usr/include ]; then
+            mkdir -p /tmp/theos/sdks
+            curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
+            tar -xf /tmp/sdk.tar.xz -C /tmp/theos/sdks
+            rm -f /tmp/sdk.tar.xz
+          fi
           mkdir -p ../xnu-12377-hakios-deps/host/bin
           chmod +x kernel/host/xnu-clang kernel/host/llvm/ld
           ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
