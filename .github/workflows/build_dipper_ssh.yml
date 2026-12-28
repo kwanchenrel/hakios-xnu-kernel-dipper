@@ -59,6 +59,23 @@ jobs:
           mkdir -p /tmp/ssh-dummy "$IOS/obj"
           ssh-keygen -t ed25519 -N "" -f /tmp/ssh-dummy/ssh_host_ed25519_key
           cp /tmp/ssh-dummy/ssh_host_ed25519_key.pub /tmp/ssh-dummy/authorized_keys
+          mkdir -p "$PWD/../xnu-12377-hakios-deps/build/ssh"
+          MKSH_DST="$PWD/../xnu-12377-hakios-deps/build/ssh/mksh-R59c.tgz"
+          MKSH_SHA="77ae1665a337f1c48c61d6b961db3e52119b38e58884d1c89684af31f87bc506"
+          if [ ! -f "$MKSH_DST" ]; then
+            for u in \
+              "https://deb.debian.org/debian/pool/main/m/mksh/mksh_59c.orig.tar.gz" \
+              "http://archive.ubuntu.com/ubuntu/pool/universe/m/mksh/mksh_59c.orig.tar.gz" \
+              "https://github.com/MirBSD/mksh/archive/refs/tags/mksh-R59c.tar.gz" \
+              "http://www.mirbsd.org/MirOS/dist/mir/mksh/mksh-R59c.tgz"; do
+              if curl -fSL --max-time 60 -o "$MKSH_DST.part" "$u" && echo "$MKSH_SHA  $MKSH_DST.part" | sha256sum -c --quiet -; then
+                mv "$MKSH_DST.part" "$MKSH_DST"
+                echo "Fetched mksh-R59c.tgz from $u"
+                break
+              fi
+              rm -f "$MKSH_DST.part"
+            done
+          fi
           SSH_KEYS=/tmp/ssh-dummy bash darwin/userland/ssh.sh
           rm -rf /tmp/ssh-out && mkdir -p /tmp/ssh-out
           cp "$IOS/obj/dropbear" "$IOS/obj/scp" "$IOS/obj/sh" /tmp/ssh-out/
