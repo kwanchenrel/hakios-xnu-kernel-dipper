@@ -9,7 +9,7 @@ jobs:
     env:
       THEOS: /tmp/theos
       DARWIN_SDK: /tmp/theos/sdks/iPhoneOS16.5.sdk
-      DARWIN_LD: /tmp/theos/toolchain/linux/iphone/bin/ld
+      DARWIN_LD: /nonexistent
       XNU_CLANG_DIR: /usr/lib/llvm-20/bin
       LDID: /usr/local/bin/ldid
       BOARD: none
@@ -78,22 +78,28 @@ jobs:
           chmod +x kernel/host/xnu-clang
           ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
           ln -sfn xnu-clang ../xnu-12377-hakios-deps/host/bin/xnu-clang++
-          ln -sfn /tmp/theos/toolchain/linux/iphone/bin/ld ../xnu-12377-hakios-deps/host/bin/ld64
+          chmod +x kernel/host/llvm/ld
+          ln -sfn "$PWD/kernel/host/llvm/ld" ../xnu-12377-hakios-deps/host/bin/ld64
           ln -sfn "$PWD/kernel/deps/hostinc" ../xnu-12377-hakios-deps/hostinc
           echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
           7z i | head -n 5
           ipsw version
           ldid -h 2>&1 | head -n 2
-          ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld /tmp/ld64
-          /tmp/ld64 -v 2>&1
-          rm -f /tmp/ld64
+          /usr/lib/llvm-20/bin/ld64.lld --version
           ../xnu-12377-hakios-deps/host/bin/xnu-clang --version | head -n 1
 
       - name: Build arm64e libraries (inj26.sh, fail-fast before IPSW)
         run: |
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
           BUILD=24B119 bash darwin/userland/inj26.sh
-          ls -lh "$IOS/obj/libhakios.dylib"
+          CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
+          LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
+          $CC -I"$PWD/lib/libmini" -c "$PWD/lib/libmini/mini.c" -o "$IOS/obj/mini.o"
+          $CC -c "$PWD/lib/libmini/start.S" -o "$IOS/obj/start.o"
+          $CC -I"$PWD/lib/libmini" $LD -o "$IOS/obj/stage0dsu" "$PWD/init/stage0dsu.c" "$IOS/obj/mini.o" "$IOS/obj/start.o"
+          python3 kernel/host/llvm/place-kernel.py --program "$IOS/obj/stage0dsu" "$IOS/obj/stage0dsu.static" > /dev/null
+          mv "$IOS/obj/stage0dsu.static" "$IOS/obj/stage0dsu" && chmod 755 "$IOS/obj/stage0dsu"
+          ls -lh "$IOS/obj/libhakios.dylib" "$IOS/obj/stage0dsu"
 
       - name: Download and unpack iOS 27.2 (24B119, iPhone12,1) IPSW
         run: |
@@ -127,8 +133,10 @@ jobs:
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
           bash darwin/userland/root26-darwin.sh
           CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
-          LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+          LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
           $CC -I"$PWD/lib/libmini" $LD -o "$IOS/obj/stage0dsu" "$PWD/init/stage0dsu.c" "$IOS/obj/mini.o" "$IOS/obj/start.o"
+          python3 kernel/host/llvm/place-kernel.py --program "$IOS/obj/stage0dsu" "$IOS/obj/stage0dsu.static" > /dev/null
+          mv "$IOS/obj/stage0dsu.static" "$IOS/obj/stage0dsu" && chmod 755 "$IOS/obj/stage0dsu"
           rm -rf "$IOS/root26-dsu-tree"
           cp -a "$IOS/root26-darwin-tree" "$IOS/root26-dsu-tree"
           mkdir -p "$IOS/root26-dsu-tree/sbin" "$IOS/root26-dsu-tree/flash" "$IOS/root26-dsu-tree/dev"
