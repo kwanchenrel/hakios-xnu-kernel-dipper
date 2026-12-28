@@ -56,8 +56,9 @@ jobs:
             sudo bash /tmp/llvm.sh 20
             sudo apt-get install -y -q clang-20 lld-20 llvm-20
           fi
-          [ -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] || sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
-          [ -e /usr/lib/x86_64-linux-gnu/libncurses.so.5 ] || sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
+          curl -fsSL http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb -o /tmp/libtinfo5.deb
+          sudo dpkg -i /tmp/libtinfo5.deb && rm -f /tmp/libtinfo5.deb
+          sudo ldconfig
           if [ ! -x /tmp/theos/toolchain/linux/iphone/bin/ld ]; then
             mkdir -p /tmp/theos/toolchain/linux/iphone
             curl -fsSL https://github.com/sbingner/llvm-project/releases/download/v10.0.0-1/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma
@@ -73,7 +74,7 @@ jobs:
             rm -f /tmp/iPhoneOS16.5.sdk.tar.xz
           fi
           /usr/lib/llvm-20/bin/clang --version | head -n 1
-          /tmp/theos/toolchain/linux/iphone/bin/ld -v 2>&1 || true
+          /tmp/theos/toolchain/linux/iphone/bin/ld -v 2>&1
           ls -la /tmp/theos/toolchain/linux/iphone/bin/ld
       - name: Build XNU kernel (mach.development.bcm2837) via cctools ld64
         env:
