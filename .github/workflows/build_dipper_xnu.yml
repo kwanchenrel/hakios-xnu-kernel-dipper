@@ -1,6 +1,12 @@
 name: Build dipper board pack, loader, and XNU kernel
 on:
   workflow_dispatch:
+    inputs:
+      build_kernel:
+        description: 'Build XNU kernel (set false to build Metal only)'
+        required: false
+        default: true
+        type: boolean
   push:
     branches: ["davinci"]
     paths:
@@ -35,7 +41,7 @@ jobs:
             arch/arm64/boot/dts/dipper/
 
   xnu-kernel:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.build_kernel != false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -118,6 +124,7 @@ jobs:
     env:
       THEOS: /tmp/theos
       DARWIN_SDK: /tmp/theos/sdks/iPhoneOS16.5.sdk
+      DARWIN_LD: /nonexistent
       XNU_CLANG_DIR: /usr/lib/llvm-20/bin
       LDID: /usr/local/bin/ldid
       BOARD: none
@@ -138,7 +145,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ../xnu-12377-hakios-deps/build/mesa
-          key: mesa-25.0.7-arm64e-v1-${{ hashFiles('components/metal/plugin/tools/mk-mesa.sh', 'components/metal/plugin/tools/mesa/**') }}
+          key: mesa-25.0.7-arm64-lld-v1-${{ hashFiles('components/metal/plugin/tools/mk-mesa.sh', 'components/metal/plugin/tools/mesa/**') }}
       - name: Install tools (LLVM 20, meson, ninja, flex, bison, ldid, theos cctools)
         run: |
           sudo apt-get update -q
@@ -191,7 +198,7 @@ jobs:
       - name: Run host unit tests (CHIP=630)
         run: |
           export PATH="/usr/lib/llvm-20/bin:$PATH"
-          make -C components/metal/plugin test CHIP=630 -j"$(nproc)"
+          make -C components/metal/plugin test CXX=clang++-20 CHIP=630 -j"$(nproc)"
       - name: Build HakiosMetal.bundle (arm64e, CHIP=630)
         run: |
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:/usr/lib/llvm-20/bin:$PATH"
