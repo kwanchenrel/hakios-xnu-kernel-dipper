@@ -4,6 +4,9 @@ static int
 dsu_find(efi_block_io **userdata_out)
 {
 	efi_block_io *meta = partition_named("metadata"), *data = partition_named("userdata");
+	if (meta == NULL) {
+		meta = partition_named("logdump");
+	}
 	uint64_t bs, meta_bytes, chunk = sizeof(ufs_buffer), found = 0;
 	uint64_t first_bytes = 0, first_extents = 0;
 	static uint8_t first_table[sizeof(dsu_extent)];         /* (the first copy's extents, each later one compared with them) */

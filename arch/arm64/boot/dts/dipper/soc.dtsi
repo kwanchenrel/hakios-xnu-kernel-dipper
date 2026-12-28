@@ -54,5 +54,6 @@
 		cores = <8>;
 		core-shift = <8>;
 		small-cores = <0xf>;
+		timer-intid = <19>;
 	};
 };
