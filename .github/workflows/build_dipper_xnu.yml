@@ -74,6 +74,18 @@ jobs:
             rm -f /tmp/iPhoneOS16.5.sdk.tar.xz
           fi
           /usr/lib/llvm-20/bin/clang --version | head -n 1
+          if head -c 2 /tmp/theos/toolchain/linux/iphone/bin/ld | grep -q '#!'; then
+            cat /tmp/theos/toolchain/linux/iphone/bin/ld
+            if [ -x /tmp/theos/toolchain/linux/iphone/bin/ld64 ]; then
+              ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld64 /tmp/theos/toolchain/linux/iphone/bin/ld
+            else
+              REAL_LD=$(find /tmp/theos/toolchain/linux/iphone/bin -maxdepth 1 -type f \( -name 'ld64' -o -name '*-ld' -o -name '*-ld64' \) | head -n 1)
+              [ -n "$REAL_LD" ] && ln -sf "$REAL_LD" /tmp/theos/toolchain/linux/iphone/bin/ld
+            fi
+          fi
+          ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld /tmp/ld64
+          /tmp/ld64 -v 2>&1
+          rm -f /tmp/ld64
           /tmp/theos/toolchain/linux/iphone/bin/ld -v 2>&1
           ls -la /tmp/theos/toolchain/linux/iphone/bin/ld
       - name: Build XNU kernel (mach.development.bcm2837) via cctools ld64
