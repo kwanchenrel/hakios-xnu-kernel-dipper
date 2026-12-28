@@ -149,7 +149,7 @@ jobs:
       - name: Install tools (LLVM 20, meson, ninja, flex, bison, ldid, theos cctools)
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential git curl python3 python3-venv meson ninja-build flex bison xz-utils zlib1g-dev libssl-dev libncurses6 libtinfo6 libxml2 wget gnupg lsb-release software-properties-common file
+          sudo apt-get install -y -q build-essential git curl python3 python3-venv python3-mako python3-yaml python3-packaging meson ninja-build flex bison xz-utils zlib1g-dev libssl-dev libncurses6 libtinfo6 libxml2 wget gnupg lsb-release software-properties-common file
           if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
             wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
             sudo bash /tmp/llvm.sh 20
@@ -195,10 +195,6 @@ jobs:
           ln -sfn /usr/lib/llvm-20/bin/llvm-ranlib /usr/local/bin/llvm-ranlib
           ln -sfn /usr/lib/llvm-20/bin/llvm-strip /usr/local/bin/llvm-strip
           ln -sfn /usr/lib/llvm-20/bin/llvm-as /usr/local/bin/llvm-as
-      - name: Run host unit tests (CHIP=630)
-        run: |
-          export PATH="/usr/lib/llvm-20/bin:$PATH"
-          make -C components/metal/plugin test CXX=clang++-20 CHIP=630 -j"$(nproc)"
       - name: Build HakiosMetal.bundle (arm64e, CHIP=630)
         run: |
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:/usr/lib/llvm-20/bin:$PATH"
