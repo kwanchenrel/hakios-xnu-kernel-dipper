@@ -36,40 +36,40 @@ jobs:
 
   xnu-kernel:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15-intel
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Cache XNU deps and gawk
+      - name: Cache XNU deps and iPhoneOS SDK
         uses: actions/cache@v4
         with:
           path: |
             ../xnu-12377-hakios-deps
-            ~/.local/bin
-          key: xnu-deps-macos15-intel-v2
-          restore-keys: |
-            xnu-deps-macos15-intel-v1
-      - name: Setup gawk + stub unused autotools (no Homebrew)
+            /tmp/sdks
+          key: xnu-deps-ubuntu24-llvm20-v1
+      - name: Install Ubuntu build tools + LLVM 20 + iPhoneOS16.5.sdk
         run: |
-          mkdir -p "$HOME/.local/bin"
-          for t in autoreconf automake autoconf; do
-            printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/$t"
-            chmod +x "$HOME/.local/bin/$t"
-          done
-          if [ ! -x "$HOME/.local/bin/gawk" ]; then
-            curl -fsSL https://ftpmirror.gnu.org/gawk/gawk-5.3.1.tar.xz -o /tmp/gawk.tar.xz
-            tar -xf /tmp/gawk.tar.xz -C /tmp
-            (cd /tmp/gawk-5.3.1 && ./configure --prefix="$HOME/.local" --disable-nls --disable-mpfr --disable-extensions >/dev/null && make -j"$(sysctl -n hw.ncpu)" gawk >/dev/null && cp gawk "$HOME/.local/bin/gawk")
-            rm -rf /tmp/gawk.tar.xz /tmp/gawk-5.3.1
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential git curl python3 perl xz-utils flex bison m4 autoconf automake gawk zlib1g-dev libssl-dev lsb-release wget software-properties-common gnupg
+          if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
+            wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+            sudo bash /tmp/llvm.sh 20
+            sudo apt-get install -y -q clang-20 lld-20 llvm-20
           fi
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/gawk" --version | head -n 1
-      - name: Build XNU kernel (mach.development.bcm2837)
+          if [ ! -d /tmp/sdks/iPhoneOS16.5.sdk/usr/include ]; then
+            mkdir -p /tmp/sdks
+            curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/iPhoneOS16.5.sdk.tar.xz
+            tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C /tmp/sdks
+            rm -f /tmp/iPhoneOS16.5.sdk.tar.xz
+          fi
+          /usr/lib/llvm-20/bin/clang --version | head -n 1
+          /usr/lib/llvm-20/bin/ld64.lld --version
+      - name: Build XNU kernel (mach.development.bcm2837) via Linux LLVM
+        env:
+          BUILD_CONFIG: build.config.arm64.llvm
+          XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+          DARWIN_SDK: /tmp/sdks/iPhoneOS16.5.sdk
         run: |
-          export PYTHON3="$(which python3)"
           kernel/build.sh
           mkdir -p out
           cp ../xnu-*/BUILD/obj/mach.development.bcm2837 out/mach.development.bcm2837
