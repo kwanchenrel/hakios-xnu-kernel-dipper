@@ -4258,11 +4258,28 @@ static const char *const dpu_sspp_name[] = { "vig0", "vig1", "dma0", "dma1", "dm
 static const uint32_t dpu_intf[] = { 0x6b000, 0x6b800, 0x6c000, 0x6c800 };                  /* qcom,sde-intf-off, -size 0x2b8 */
 #define DPU_INTF_LEN            0x2b8u
 #define DPU_PP_LEN              0xd4u           /* qcom,sde-pp-off 0x71000 + n * 0x800 */
-#define DPU_FB_BASE             0x9c000000u     /* the loader's fb-base (board.dts); the firmware's pipe should point at it */
+#define DPU_FB_BASE             0x9c000000u     /* davinci default; dipper uses 0x9d400000 (board.dts) */
 #define DPU_FB_SPAN             0x01000000u
-/* the apps SMMU's stream of the display: phone.dts iommus = <&apps_smmu 0x800 0x440> */
+/* the apps SMMU's stream of the display: phone.dts iommus = <&apps_smmu 0x800 0x440> (sdm845: 0x880) */
 #define DPU_STREAM              0x800u
+#define DPU_STREAM_SDM845       0x880u
 #define DPU_STREAM_MASK         0x440u
+
+static uint32_t
+dpu_fb_base(void)
+{
+	const struct hakios_board *board = hakios_board();
+
+	return board != NULL && board->name != NULL && strcmp(board->name, "dipper") == 0 ? 0x9d400000u : DPU_FB_BASE;
+}
+
+static uint32_t
+dpu_stream_id(void)
+{
+	const struct hakios_board *board = hakios_board();
+
+	return board != NULL && board->soc != NULL && strcmp(board->soc, "sdm845") == 0 ? DPU_STREAM_SDM845 : DPU_STREAM;
+}
 
 static vm_offset_t dpu_at;
 
@@ -4326,38 +4343,45 @@ dpu_smmu_open(void)
 	if (2 * pages * page != 0x100000 || (rd(smmu.base + SMMU_SCR0) & 1u << 3)) {
 		return false;                   /* (the layout is not the one read here) */
 	}
-	for (uint32_t n = 0; n < matches && SMMU_SMR(n) < 0xc00; n++) {
-		uint32_t smr = rd(smmu.base + SMMU_SMR(n)), s2cr = rd(smmu.base + SMMU_S2CR(n));
+	uint32_t target_stream = dpu_stream_id();
+	for (unsigned pass = 0; pass < 2; pass++) {
+		uint32_t want = pass == 0 ? target_stream : DPU_STREAM;
+		if (pass == 1 && want == target_stream) {
+			break;
+		}
+		for (uint32_t n = 0; n < matches && SMMU_SMR(n) < 0xc00; n++) {
+			uint32_t smr = rd(smmu.base + SMMU_SMR(n)), s2cr = rd(smmu.base + SMMU_S2CR(n));
 
-		if (!(smr >> 31) || ((smr & 0x7fff) ^ DPU_STREAM) & ~(smr >> 16 & 0x7fff) & 0x7fff) {
-			continue;
-		}
-		dpu_cb.s2cr = s2cr;
-		dpu_cb.bypass = (s2cr >> 16 & 3) == 1;
-		if ((s2cr >> 16 & 3) == 2) {
-			return false;           /* (faults: the display gets nothing) */
-		}
-		if (dpu_cb.bypass) {
+			if (!(smr >> 31) || ((smr & 0x7fff) ^ want) & ~(smr >> 16 & 0x7fff) & 0x7fff) {
+				continue;
+			}
+			dpu_cb.s2cr = s2cr;
+			dpu_cb.bypass = (s2cr >> 16 & 3) == 1;
+			if ((s2cr >> 16 & 3) == 2) {
+				return false;           /* (faults: the display gets nothing) */
+			}
+			if (dpu_cb.bypass) {
+				dpu_cb.known = true;
+				return true;
+			}
+			cb = s2cr & 0xff;
+			dpu_cb.context = cb;
+			dpu_cb.base = smmu.base;
+			dpu_cb.cbar = rd(smmu.base + page + 4 * cb);
+			context = smmu.base + pages * page + cb * page;
+			dpu_cb.sctlr = rd(context + SMMU_CB_SCTLR);
+			dpu_cb.ttbr0 = (uint64_t)rd(context + SMMU_CB_TTBR0 + 4) << 32 | rd(context + SMMU_CB_TTBR0);
+			dpu_cb.tcr = rd(context + SMMU_CB_TCR);
+			dpu_cb.tcr2 = rd(context + SMMU_CB_TCR2);
+			dpu_cb.fsr = rd(context + SMMU_CB_FSR);
+			printf("adreno: dpu: smmu context %u (stream %#x, page %#x): cbar %#x sctlr %#x (bit 0: stage 1 %s) tcr %#x tcr2 %#x ttbr0 %#llx "
+			    "mair %#x/%#x fsr %#x\n", cb, want, page, dpu_cb.cbar, dpu_cb.sctlr, dpu_cb.sctlr & 1 ? "on" : "OFF: bypass", dpu_cb.tcr,
+			    dpu_cb.tcr2, dpu_cb.ttbr0, rd(context + SMMU_CB_MAIR0), rd(context + SMMU_CB_MAIR1), dpu_cb.fsr);
+			/* stage 1 off: what comes in goes out; otherwise the tables decide */
+			dpu_cb.bypass = !(dpu_cb.sctlr & 1);
 			dpu_cb.known = true;
 			return true;
 		}
-		cb = s2cr & 0xff;
-		dpu_cb.context = cb;
-		dpu_cb.base = smmu.base;
-		dpu_cb.cbar = rd(smmu.base + page + 4 * cb);
-		context = smmu.base + pages * page + cb * page;
-		dpu_cb.sctlr = rd(context + SMMU_CB_SCTLR);
-		dpu_cb.ttbr0 = (uint64_t)rd(context + SMMU_CB_TTBR0 + 4) << 32 | rd(context + SMMU_CB_TTBR0);
-		dpu_cb.tcr = rd(context + SMMU_CB_TCR);
-		dpu_cb.tcr2 = rd(context + SMMU_CB_TCR2);
-		dpu_cb.fsr = rd(context + SMMU_CB_FSR);
-		printf("adreno: dpu: smmu context %u (page %#x): cbar %#x sctlr %#x (bit 0: stage 1 %s) tcr %#x tcr2 %#x ttbr0 %#llx "
-		    "mair %#x/%#x fsr %#x\n", cb, page, dpu_cb.cbar, dpu_cb.sctlr, dpu_cb.sctlr & 1 ? "on" : "OFF: bypass", dpu_cb.tcr,
-		    dpu_cb.tcr2, dpu_cb.ttbr0, rd(context + SMMU_CB_MAIR0), rd(context + SMMU_CB_MAIR1), dpu_cb.fsr);
-		/* stage 1 off: what comes in goes out; otherwise the tables decide */
-		dpu_cb.bypass = !(dpu_cb.sctlr & 1);
-		dpu_cb.known = true;
-		return true;
 	}
 	return false;
 }
@@ -4493,7 +4517,7 @@ dpu_smmu_report(void)
 	}
 	printf("adreno: dpu: smmu: tcr says %u bits of address, granule code %u (0: 4K), first level %d\n", 64 - (dpu_cb.tcr & 63),
 	    dpu_cb.tcr >> 14 & 3, 64 - (int)(dpu_cb.tcr & 63) > 39 ? 0 : 64 - (int)(dpu_cb.tcr & 63) > 30 ? 1 : 2);
-	dpu_walk_report("fb range", DPU_FB_BASE, DPU_FB_BASE + 0x01800000u, 12);
+	dpu_walk_report("fb range", dpu_fb_base(), dpu_fb_base() + 0x01800000u, 12);
 	dpu_walk_report("0..4G", 0, 0x100000000ull, 40);
 	dpu_walk_report("4G..64G", 0x100000000ull, 0x1000000000ull, 12);
 }
@@ -4602,7 +4626,7 @@ dpu_pipeline(void)
 		printf("adreno: dpu: %s: src %ux%u at (%u,%u) of image %ux%u -> out %ux%u at (%u,%u); addr0 %#x%s addr1 %#x stride %u/%u "
 		    "format %#x unpack %#x op_mode %#x constant color %#x excl %#x\n", dpu_sspp_name[i], size & 0xffff, size >> 16,
 		    xy & 0xffff, xy >> 16, img & 0xffff, img >> 16, out & 0xffff, out >> 16, outxy & 0xffff, outxy >> 16, addr,
-		    addr - DPU_FB_BASE < DPU_FB_SPAN ? " (THE LOADER'S FRAMEBUFFER)" : "", R(s, 0x18), stride & 0xffff, stride >> 16,
+		    addr - dpu_fb_base() < DPU_FB_SPAN ? " (THE LOADER'S FRAMEBUFFER)" : "", R(s, 0x18), stride & 0xffff, stride >> 16,
 		    format, unpack, opmode, R(s, 0x3c), R(s, 0x50));
 		if (i < 2) {
 			snprintf(name, sizeof(name), "%s.qseed", dpu_sspp_name[i]);
@@ -5330,8 +5354,9 @@ hakios_display_scanout_open(uint32_t mode, uint32_t panel_w, uint32_t panel_h, u
 	if (scanout.mdp.base == 0) {
 		return false;
 	}
+	uint32_t fb_base = dpu_fb_base();
 	if (scanout_get(SSPP_SRC_SIZE) != size || scanout_get(SSPP_OUT_SIZE) != size || scanout_get(SSPP_OUT_XY) != 0 ||
-	    scanout_get(SSPP_SRC0_ADDR) != DPU_FB_BASE || scanout_get(SSPP_SRC_YSTRIDE0) != row_bytes ||
+	    scanout_get(SSPP_SRC0_ADDR) != fb_base || scanout_get(SSPP_SRC_YSTRIDE0) != row_bytes ||
 	    rd(scanout.mdp.base + DPU_CTL0) == 0) {
 		printf("adreno: scanout: vig0 is not as the probe saw it (src %#x out %#x at %#x addr %#x stride %u, ctl0 layer %#x): "
 		    "nothing is written\n", scanout_get(SSPP_SRC_SIZE), scanout_get(SSPP_OUT_SIZE), scanout_get(SSPP_OUT_XY),
@@ -5346,7 +5371,7 @@ hakios_display_scanout_open(uint32_t mode, uint32_t panel_w, uint32_t panel_h, u
 	scanout.panel_h = panel_h;
 	scanout.open = true;
 	scanout.broken = false;
-	printf("adreno: scanout: vig0 is the firmware's (1080x2340 from %#x, format %#x): mode %u\n", DPU_FB_BASE,
+	printf("adreno: scanout: vig0 is the firmware's (%ux%u from %#x, format %#x): mode %u\n", panel_w, panel_h, fb_base,
 	    scanout.saved[7], mode);
 	return true;
 }
