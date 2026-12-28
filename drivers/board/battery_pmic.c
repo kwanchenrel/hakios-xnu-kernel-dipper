@@ -716,7 +716,7 @@ fg3_thread(__unused void *parameter, __unused wait_result_t result)
 				    external, status, looks, failures);
 			}
 		}
-		sleep_ms(5000);
+		delay_for_interval(5000, NSEC_PER_MSEC);
 	}
 }
 
