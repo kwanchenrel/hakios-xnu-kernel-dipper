@@ -639,11 +639,93 @@ fall_back(const char *why)
 	say("battery: native: %s: xnuloader's snapshot (the UEFI's) stays the battery iOS is given\n", why);
 }
 
+/* ---- PMI8998 FG Gen3 (SDM845, read-only SPMI) ------------------------------------------------------------ */
+
+#define FG3_SOC_TYPE            0x10u           /* PMI8998 FG_BATT_SOC */
+#define FG3_INFO_TYPE           0x11u           /* PMI8998 FG_BATT_INFO */
+#define FG3_MONOTONIC_SOC       0x09u           /* 0..255 -> 0..100% */
+#define FG3_BATT_TEMP_LSB       0x50u           /* 10-bit * 0.25 K */
+#define FG3_VBATT_LSB           0xa0u           /* 16-bit LE * 122070 nV */
+#define FG3_IBATT_LSB           0xa2u           /* signed 16-bit LE * 488281 nA */
+
+static struct blk fg3_soc, fg3_info, fg3_chgr, fg3_usbin;
+static uint32_t fg3_mode = 1, fg3_log_s = 5;
+
+static void
+fg3_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	uint64_t looks = 0, failures = 0;
+
+	for (;;) {
+		uint8_t soc_raw = 0, vb[2] = { 0, 0 }, ib[2] = { 0, 0 }, tb[2] = { 0, 0 };
+		uint8_t usbin = 0, chg = 0;
+		bool ok = blk_read(&fg3_soc, FG3_MONOTONIC_SOC, &soc_raw, 1) == NULL &&
+		    blk_read(&fg3_info, FG3_VBATT_LSB, vb, 2) == NULL &&
+		    blk_read(&fg3_info, FG3_IBATT_LSB, ib, 2) == NULL;
+
+		looks++;
+		if (!ok) {
+			failures++;
+		} else {
+			int pct_h = ((int)soc_raw * 10000 + 127) / 255;
+			int uv = (int)(((uint32_t)vb[0] | (uint32_t)vb[1] << 8) * 122070ull / 1000ull);
+			int16_t raw_i = (int16_t)((uint16_t)ib[0] | (uint16_t)ib[1] << 8);
+			int ua = (int)((int64_t)raw_i * 488281ll / 1000ll);
+			int temp_h = -27300;
+			bool temp_live = false;
+			int external = 0, status = 2; /* 2 = discharging */
+			struct hakios_battery_state state;
+
+			if (blk_read(&fg3_info, FG3_BATT_TEMP_LSB, tb, 2) == NULL) {
+				uint32_t t_raw = ((uint32_t)tb[0] | ((uint32_t)(tb[1] & 0x03) << 8));
+				int t_c100 = (int)t_raw * 25 - 27315;
+				if (t_c100 >= -2000 && t_c100 <= 8000) {
+					temp_h = t_c100;
+					temp_live = true;
+				}
+			}
+			if (fg3_usbin.ok && blk_read(&fg3_usbin, 0x10, &usbin, 1) == NULL) {
+				external = (usbin & (1u << 4)) != 0;
+			}
+			if (fg3_chgr.ok && blk_read(&fg3_chgr, 0x06, &chg, 1) == NULL) {
+				uint8_t st = chg & 0x07u;
+				if (external) {
+					status = (st == 5) ? 4 : (st >= 1 && st <= 4) ? 1 : 3;
+				}
+			} else if (external) {
+				status = ua < -10000 ? 1 : 3;
+			}
+			bzero(&state, sizeof(state));
+			state.size = sizeof(state);
+			state.percent_hundredths = pct_h;
+			state.voltage_uv = uv;
+			state.current_ua = -ua;
+			state.temperature_hundredths = temp_h;
+			state.present = 1;
+			state.external = external;
+			state.status = status;
+			state.full_uah = 3400000;
+			state.design_uah = 3400000;
+			if (fg3_mode == 1) {
+				hakios_battery_report_source(&state, HAKIOS_BATTERY_SOURCE_PMIC, temp_live);
+			}
+			if (fg3_log_s != 0 && (looks == 1 || (looks * 5) % fg3_log_s == 0)) {
+				say("battery: pmic-fg3: SOC=%d.%02d%% V=%d mV I=%d mA T=%d.%d C ext=%d status=%d (%llu looks, %llu failed)\n",
+				    pct_h / 100, pct_h % 100, uv / 1000, ua / 1000,
+				    temp_h / 100, (temp_h < 0 ? -temp_h : temp_h) % 100 / 10,
+				    external, status, looks, failures);
+			}
+		}
+		sleep_ms(5000);
+	}
+}
+
 void
 hakios_battery_pmic_init(void)
 {
 	const struct hakios_board *board = hakios_board();
-	uint32_t mode = 1, log_s = 5, nosdam = 0, r_override = 0;
+	uint32_t mode = (board != NULL && board->soc != NULL && strcmp(board->soc, "sdm845") == 0) ? 0 : 1;
+	uint32_t log_s = 5, nosdam = 0, r_override = 0;
 	uint8_t kind[2], status[2];
 	struct sdam sd;
 	int uv, ua, soc_loader = -1, mv_l = 0, ma_l = 0, c_l = -273, a = -1, b = -1, c, c_pon = -1, from;
@@ -685,6 +767,35 @@ hakios_battery_pmic_init(void)
 	}
 	qg.type = kind[0];
 	qg.subtype = kind[1];
+	if (kind[0] == FG3_SOC_TYPE) {
+		uint8_t ikind[2] = { 0, 0 };
+
+		fg3_soc = qg;
+		fg3_soc.ok = true;
+		if (!blk_find(&fg3_info, (uint16_t)(id + 1)) || blk_read(&fg3_info, REG_TYPE, ikind, 2) != NULL ||
+		    ikind[0] != FG3_INFO_TYPE) {
+			fall_back("PMI8998 FG_BATT_INFO block not found");
+			return;
+		}
+		fg3_info.ok = true;
+		if (board->charger.base != 0) {
+			if (blk_find(&fg3_chgr, board->charger.base)) {
+				fg3_chgr.ok = true;
+			}
+			if (blk_find(&fg3_usbin, (uint16_t)(board->charger.base + 3))) {
+				fg3_usbin.ok = true;
+			}
+		}
+		fg3_mode = mode;
+		fg3_log_s = log_s;
+		native_state = mode == 1 ? 1 : 2;
+		say("battery: pmic-fg3: PMI8998 FG Gen3 at %#x/%#x (chgr=%d usbin=%d); polling every 5 s (mode=%u)\n",
+		    id, id + 1, fg3_chgr.ok, fg3_usbin.ok, mode);
+		if (kernel_thread_start(fg3_thread, NULL, &thread) == KERN_SUCCESS) {
+			thread_deallocate(thread);
+		}
+		return;
+	}
 	if (kind[0] != QG_TYPE || (kind[1] != 3 && kind[1] != 4)) {
 		say("battery: native: the fuel gauge block is of type %#x, subtype %#x (a QGauge is type 0x0d, subtype 3 or 4)\n", kind[0], kind[1]);
 		fall_back("not a QGauge");

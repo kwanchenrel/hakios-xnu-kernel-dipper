@@ -44,6 +44,14 @@
 		cmd-db-size = <0x00020000>;
 	};
 
+	ipc {
+		aoss = <0x0c300000>;
+		ipcc = <0x17990000>;
+		smem = <0x86000000>;
+		smem-size = <0x00200000>;
+		smem-lock = <0x01f43000>;
+	};
+
 	thermal {
 		tsens = <0x0c263000 0x0c265000>;
 	};

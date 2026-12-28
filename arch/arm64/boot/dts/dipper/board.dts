@@ -6,7 +6,7 @@
 	description = "Xiaomi Mi 8 (dipper)";
 	soc = "sdm845";
 
-	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630";
+	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh", "wifi-wcn3990", "gpu-a630", "adsp";
 
 	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
 	backlight {
@@ -28,6 +28,20 @@
 	rtc {
 		peripheral = <0x060>;
 		name = "the PM8998's RTC";
+	};
+
+	qgauge {
+		peripheral = <0x240>;
+	};
+
+	charger {
+		base = <0x210>;
+	};
+
+	adsp {
+		firmware = "fw";
+		memory = <0x8c500000>;
+		memory-size = <0x01e00000>;
 	};
 
 	wcn3990 {

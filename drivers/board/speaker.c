@@ -687,12 +687,26 @@ faulty(struct amplifier *a, uint16_t *status)
 }
 
 #include "tfa9874.h"        /* the Mi 9T's amplifier: what the functions below do instead on that board */
+#include "tas2557.h"        /* Xiaomi Mi 8 (dipper) TI TAS2557 amplifier */
+
+static bool
+tas_board(void)
+{
+	const struct hakios_board *b = hakios_board();
+	return b != NULL && b->name != NULL && strcmp(b->name, "dipper") == 0;
+}
 
 bool
 hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 {
 	if (tfa_board()) {
 		return tfa_prepare(acf, size);
+	}
+	if (tas_board()) {
+		if (tlmm == 0) {
+			tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
+		}
+		return tas2557_prepare(acf, size);
 	}
 	if (!hakios_board_has(HAKIOS_HAS_SPEAKER_AW88261) || hakios_board()->pins.tlmm == 0) {
 		say("speaker: not on this board: its board.dts lists no \"speaker-aw88261\", or its SoC file has no pins { }\n");
@@ -795,6 +809,9 @@ hakios_speaker_start(void)
 	if (tfa_board()) {
 		return tfa_start();
 	}
+	if (tas_board()) {
+		return tas2557_start();
+	}
 	/*
 	 * Both prepared, before either is started. A preparing that stopped at the second (another chip there, its fuses
 	 * not read) leaves the first prepared and not broken: asked to start, the first would be powered up and unmuted,
@@ -878,6 +895,11 @@ hakios_speaker_volume(uint32_t below, uint32_t step_ms)
 	if (tfa_board()) {
 		return tfa_volume(below, step_ms);
 	}
+	if (tas_board()) {
+		(void)below;
+		(void)step_ms;
+		return true;
+	}
 	uint16_t status;
 
 	for (unsigned i = 0; i < 2; i++) {
@@ -936,6 +958,9 @@ hakios_speaker_healthy(void)
 	if (tfa_board()) {
 		return tfa_healthy();
 	}
+	if (tas_board()) {
+		return tas_st.powered;
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint16_t status;
@@ -980,7 +1005,8 @@ monitor_row(const struct amplifier *a, bool temperature, int value, int before)
 uint32_t
 hakios_speaker_monitor(bool tell)
 {
-	if (tfa_board()) {
+	if (tfa_board() || tas_board()) {
+		(void)tell;
 		return 0;       /* (the Mi 9T's has no monitor: no temperature or battery table, no reduction asked for) */
 	}
 	uint32_t wanted = 0;
@@ -1033,6 +1059,10 @@ hakios_speaker_stop(void)
 		tfa_stop();
 		return;
 	}
+	if (tas_board()) {
+		tas2557_stop();
+		return;
+	}
 	if (broken) {
 		power_down_again();     /* (already powered down, but for one that was not read back so) */
 		return;
@@ -1071,6 +1101,10 @@ hakios_speaker_quiesce(void)
 {
 	if (tfa_board()) {
 		tfa_quiesce();
+		return;
+	}
+	if (tas_board()) {
+		tas2557_stop();
 		return;
 	}
 	bool any = false, interrupted;

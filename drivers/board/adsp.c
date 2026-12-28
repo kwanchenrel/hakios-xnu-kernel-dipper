@@ -710,25 +710,29 @@ static struct block ipcc = { "ipcc", 0, 0x1000 };                /* where: the S
  * thread do on every phone), so there is nothing to read, clear or enable.
  */
 static bool sm7150;
+static bool apcs_mode;
+static bool sdm845;
 static struct block apcs = { "apcs", 0x17c00000, 0x1000 };
 #define APCS_IPC                0x0c
 #define APCS_AOP                0
 #define APCS_GLINK_ADSP         24
 #define APCS_SMP2P_ADSP         26
+static uint32_t apcs_glink_bit = APCS_GLINK_ADSP;
+static uint32_t apcs_smp2p_bit = APCS_SMP2P_ADSP;
 
 static void
 need_bells(void)
 {
-	need(sm7150 ? &apcs : &ipcc);
+	need(apcs_mode ? &apcs : &ipcc);
 }
 
 /* A signal to the audio DSP: IPCC_GLINK or IPCC_SMP2P. */
 static void
 ring_dsp(uint32_t signal)
 {
-	if (sm7150) {
+	if (apcs_mode) {
 		need(&apcs);
-		wr(apcs.base + APCS_IPC, 1u << (signal == IPCC_GLINK ? APCS_GLINK_ADSP : APCS_SMP2P_ADSP));
+		wr(apcs.base + APCS_IPC, 1u << (signal == IPCC_GLINK ? apcs_glink_bit : apcs_smp2p_bit));
 		return;
 	}
 	need(&ipcc);
@@ -748,7 +752,7 @@ static struct {
 static void
 doorbells(void)
 {
-	if (sm7150) {
+	if (apcs_mode) {
 		return;                         /* (nothing to read: a ring is an interrupt nobody enables; the memory is looked at) */
 	}
 	for (unsigned i = 0; i < 8; i++) {
@@ -788,7 +792,7 @@ mailbox_wait(uint32_t offset, uint32_t value, uint32_t ms)
 static void
 ring_aop(void)
 {
-	if (sm7150) {
+	if (apcs_mode) {
 		need(&apcs);
 		wr(apcs.base + APCS_IPC, 1u << APCS_AOP);
 		return;
@@ -985,11 +989,15 @@ rails(uint32_t level)
 static bool
 rails_locked(uint32_t level)
 {
-	static const char *const names[2] = { "lcx.lvl", "lmx.lvl" };
+	static const char *const names_lpi[2] = { "lcx.lvl", "lmx.lvl" };
+	static const char *const names_sdm845[1] = { "cx.lvl" };
+	const char *const *names = sdm845 ? names_sdm845 : names_lpi;
+	const unsigned count = sdm845 ? 1u : 2u;
+	const uint32_t mask = (1u << count) - 1u;
 	uint32_t addresses[2] = { 0, 0 }, values[2] = { 0, 0 }, done = 0;
 	uint64_t began;
 
-	for (unsigned r = 0; r < 2; r++) {
+	for (unsigned r = 0; r < count; r++) {
 		int position = level == 0 ? 0 : rail_position(names[r], level, &addresses[r]);
 
 		if (level == 0) {
@@ -1008,18 +1016,23 @@ rails_locked(uint32_t level)
 		    rd(rsc.base + RSC_TCS(RPMH_TCS) + TCS_STATUS), rd(rsc.base + RSC_TCS(RPMH_TCS) + TCS_CONTROL));
 		return false;
 	}
-	printf("adsp: %u: about to ask RPMh, through TCS %u, for lcx.lvl (%#x) = %u and lmx.lvl (%#x) = %u (level %u%s)\n", step,
-	    RPMH_TCS, addresses[0], values[0], addresses[1], values[1], level, level == 0 ? ": given back" : "");
+	if (sdm845) {
+		printf("adsp: %u: about to ask RPMh, through TCS %u, for cx.lvl (%#x) = %u (level %u%s)\n", step,
+		    RPMH_TCS, addresses[0], values[0], level, level == 0 ? ": given back" : "");
+	} else {
+		printf("adsp: %u: about to ask RPMh, through TCS %u, for lcx.lvl (%#x) = %u and lmx.lvl (%#x) = %u (level %u%s)\n", step,
+		    RPMH_TCS, addresses[0], values[0], addresses[1], values[1], level, level == 0 ? ": given back" : "");
+	}
 	snprintf(last_write, sizeof(last_write), "step %u asked RPMh for the audio DSP's rails at level %u", step, level);
 	hold();
 	wr(rsc.base + RSC_IRQ_CLEAR, 1u << RPMH_TCS);
-	for (unsigned r = 0; r < 2; r++) {
+	for (unsigned r = 0; r < count; r++) {
 		wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_COMMAND(r), MSGID_WRITE_WAITED);
 		wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_COMMAND(r) + 4, addresses[r]);
 		wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_COMMAND(r) + 8, values[r]);
 	}
-	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_WAIT_FOR_DONE, 3);
-	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_ENABLED, 3);
+	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_WAIT_FOR_DONE, mask);
+	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_ENABLED, mask);
 	hakios_barrier();
 	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_CONTROL, rd(rsc.base + RSC_TCS(RPMH_TCS) + TCS_CONTROL) & ~TCS_TRIGGER);
 	wr(rsc.base + RSC_TCS(RPMH_TCS) + TCS_CONTROL, rd(rsc.base + RSC_TCS(RPMH_TCS) + TCS_CONTROL) | TCS_ACTIVE_MODE);
@@ -1932,17 +1945,17 @@ step_start(void)
 	announce("listen for the audio DSP's doorbells, ask RPMh for its rails, tell the always-on processor that its image is "
 	    "loaded, and ask TrustZone to authenticate the image and let the DSP out of reset");
 	need_bells();
-	for (unsigned i = 0; !sm7150 && i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == IPCC_LPASS; i++) {
+	for (unsigned i = 0; !apcs_mode && i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == IPCC_LPASS; i++) {
 		put(&ipcc, "heard", IPCC_CLEAR, rang);
 	}
-	if (!sm7150) {
+	if (!apcs_mode) {
 		put(&ipcc, "listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
 		put(&ipcc, "listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_GLINK);
 	}
 	bzero(&doorbell, sizeof(doorbell));
 	lck_mtx_lock(&dsp_lock);
 	if (!rails(384)) {
-		if (!sm7150) {
+		if (!apcs_mode) {
 			lck_mtx_unlock(&dsp_lock);
 			return false;
 		}
@@ -1951,7 +1964,7 @@ step_start(void)
 		rails_asked = true;
 	}
 	if (!mailbox_send("{class: image, res: load_state, name: adsp, val: on}")) {
-		if (!sm7150) {
+		if (!apcs_mode) {
 			rails(0);
 			rails_asked = false;
 			lck_mtx_unlock(&dsp_lock);
@@ -6093,6 +6106,7 @@ static void
 chip_sm7150(const struct hakios_board *board)
 {
 	sm7150 = true;
+	apcs_mode = true;
 	smem_phys_v = 0x86000000u;
 	smem_size_v = 0x200000u;
 	cmd_db_phys_v = board->rpmh.cmd_db != 0 ? board->rpmh.cmd_db : 0x85f20000u;
@@ -6152,6 +6166,16 @@ hakios_adsp_init(void)
 		adsp_firmware = board->adsp.firmware;
 		adsp_memory = board->adsp.memory;
 		adsp_memory_size = board->adsp.memory_size;
+		if (board->soc != NULL && strcmp(board->soc, "sdm845") == 0) {
+			sdm845 = true;
+			apcs_mode = true;
+			apcs.phys = board->ipc.ipcc;
+			apcs_glink_bit = 8;
+			apcs_smp2p_bit = 10;
+			no_battmgr = true;
+			printf("adsp: SDM845: APCS %#x (glink bit %u, smp2p bit %u), SMEM %#x, ADSP mem %#x (%#x bytes)\n",
+			    (uint32_t)apcs.phys, apcs_glink_bit, apcs_smp2p_bit, smem_phys_v, adsp_memory, adsp_memory_size);
+		}
 	}
 	if (board->adsp.charge_counter_divisor != 0) {
 		charge_counter_divisor = board->adsp.charge_counter_divisor;
