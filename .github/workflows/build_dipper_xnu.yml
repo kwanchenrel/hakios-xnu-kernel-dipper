@@ -50,7 +50,7 @@ jobs:
       - name: Install Ubuntu build tools, LLVM 20, theos cctools, and iPhoneOS16.5.sdk
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q build-essential git curl python3 perl xz-utils flex bison m4 autoconf automake gawk zlib1g-dev libssl-dev lsb-release wget software-properties-common gnupg libncurses6 libtinfo6 libxml2
+          sudo apt-get install -y -q build-essential git curl python3 perl xz-utils flex bison m4 autoconf automake gawk zlib1g-dev libssl-dev uuid-dev lsb-release wget software-properties-common gnupg libncurses6 libtinfo6 libxml2
           if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
             wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
             sudo bash /tmp/llvm.sh 20
