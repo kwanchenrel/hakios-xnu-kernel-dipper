@@ -193,13 +193,6 @@ psci_smp_init(void)
 void
 psci_smp_cpu_reached(uint32_t stage)
 {
-	/* SDM845/dipper: secondary cores wake from PSCI CPU_ON with SPAN=0 -> PAN=1; clear PAN, set SPAN, flush TLB */
-	{
-		uint64_t sctlr;
-		__asm__ volatile ("mrs %0, sctlr_el1" : "=r"(sctlr));
-		sctlr |= (1ULL << 23);
-		__asm__ volatile ("msr sctlr_el1, %0\n .inst 0xd500409f\n tlbi vmalle1\n dsb nsh\n isb" : : "r"(sctlr));
-	}
 	os_atomic_store(&psci_smp_cpu_stage[cpu_number()], stage, release);
 }
 
