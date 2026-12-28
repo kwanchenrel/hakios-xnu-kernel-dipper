@@ -52,6 +52,8 @@ extern kern_return_t thread_terminate(thread_t thread);
 extern void loader_log_putc(char c);
 extern void hakios_spmi_lock(void);
 extern void hakios_spmi_unlock(void);
+extern volatile uint32_t hakios_screen_dark;
+static uint64_t last_dark_tap_ns;
 
 static int say(const char *format, ...) __printflike(1, 2);
 
@@ -1548,6 +1550,27 @@ ftm5_handle(const uint8_t *e)
 		ftm5_raw_left--;
 		dump_bytes("FTM5 raw event", e, FTM5_EVENT_SIZE);
 	}
+	if (hakios_screen_dark != 0) {
+		if (e[0] == EVT_ENTER) {
+			uint64_t now_ns = 0;
+
+			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+			if (last_dark_tap_ns != 0 && now_ns - last_dark_tap_ns > 40 * NSEC_PER_MSEC &&
+			    now_ns - last_dark_tap_ns < 550 * NSEC_PER_MSEC) {
+				last_dark_tap_ns = 0;
+				printf("fts: double-tap while dark -> wake\n");
+				ftm5_release_all();
+				hakios_touch_post(HAKIOS_BUTTON_DOWN, HAKIOS_BUTTON_LOCK, 0, 0);
+				sleep_ms(30);
+				hakios_touch_post(HAKIOS_BUTTON_UP, HAKIOS_BUTTON_LOCK, 0, 0);
+			} else {
+				last_dark_tap_ns = now_ns;
+			}
+		}
+		ftm5_release_all();
+		return;
+	}
+	last_dark_tap_ns = 0;
 	switch (e[0]) {
 	case EVT_ENTER:
 	case EVT_MOTION:
@@ -1637,10 +1660,14 @@ ftm5_watch(uint32_t seconds, uint32_t poll_us)
 			}
 			busy += mach_absolute_time() - read_start;
 			window_events += ftm5_seen.events - events_before;
-			if (failures >= 100) {
-				printf("fts: FTM5: 100 reads in a row failed: stopping\n");
+			if (failures >= 30) {
+				static const uint8_t scan_on[3] = { FTM5_SCAN_MODE, 0x00, 0x01 };
+
+				printf("fts: FTM5: %u read errors; recovering scan_on\n", failures);
 				ftm5_release_all();
-				return;
+				(void)i2c_write(0x49, scan_on, sizeof(scan_on), false);
+				failures = 0;
+				sleep_ms(50);
 			}
 		}
 		now = mach_absolute_time();

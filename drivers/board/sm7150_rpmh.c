@@ -420,7 +420,7 @@ rh_transmit(const uint32_t *addresses, const uint32_t *values, unsigned n, const
 	static vm_offset_t rsc;
 	const char *problem;
 
-	if (!rh_davinci()) {
+	if (!rh_davinci() && hakios_board()->rpmh.rsc == 0) {
 		return rh_send(addresses, values, n, what);
 	}
 	if (!rsc && hakios_board()->rpmh.rsc != 0) {
@@ -448,6 +448,9 @@ rh_send_shared(const uint32_t *addresses, const uint32_t *values, unsigned n, co
 {
 	int error;
 
+	if (hakios_board()->rpmh.rsc != 0 && !rh_davinci()) {
+		return rh_transmit(addresses, values, n, what);
+	}
 	if (!rh_davinci()) {
 		return rh_send(addresses, values, n, what);
 	}

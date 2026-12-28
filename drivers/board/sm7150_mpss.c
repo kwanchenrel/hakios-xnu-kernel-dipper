@@ -676,11 +676,11 @@ sdm845_mpss_start(void)
 		if (tries % 10 == 0) {
 			hakios_say("mpss: sdm845 waiting for mba.mbn (try %d)\n", tries);
 		}
-		if (tries >= 30) {
+		if (tries >= 300) {
 			hakios_say("mpss: sdm845 mba.mbn not found\n");
 			return false;
 		}
-		sleep_ms(500);
+		sleep_ms(1000);
 	}
 	if (fw_read("modem.mdt", 0, NULL, 0, &mdt_sz) != 0 || mdt_sz < 52 + 64 ||
 	    mba_sz > SDM845_MBA_META_OFF || mdt_sz > SDM845_MBA_SIZE - SDM845_MBA_META_OFF) {
@@ -2724,11 +2724,12 @@ sweet_tftp_pump(void)
  */
 #define SRN_SERVICE             66u
 #define SRN_INSTANCE            180u
-#define SRN_CLIENT_PORT         104u
+#define SRN_CLIENT_PORT         105u
 #define SRN_REGISTER_LISTENER   0x20u
 #define SRN_STATE_UPDATED_IND   0x22u
 #define SRN_SET_ACK             0x23u
 static uint16_t g_srn_txn;
+static volatile bool g_srn_wlan_up;
 
 static unsigned
 srn_tlv(uint8_t *b, unsigned n, uint8_t type, const void *v, unsigned len)
@@ -2797,6 +2798,9 @@ sdm845_srn_handle(const struct qrtr_hdr_v1 *qh, const uint8_t *d, uint32_t lengt
 			at += 3 + l;
 		}
 		hakios_say("mpss: sdm845 servreg %s state=%#x txn=%u -> ACK\n", name, state, txn);
+		if (state == 0x1fffffffu && strcmp(name, "msm/modem/wlan_pd") == 0) {
+			g_srn_wlan_up = true;
+		}
 		{
 			uint8_t pkt[7 + 96];
 			uint16_t atxn = ++g_srn_txn;
@@ -8946,6 +8950,11 @@ wlfw_send_bdf_chunk(void)
 static void
 wlfw_next_after_cap(void)
 {
+	if (is_sdm845()) {
+		(void)wlfw_smmu_identity(wlan_sid0());
+		(void)wlfw_smmu_identity(wlan_sid0() + 1);
+		wlan_rails_on();
+	}
 	/* Both the capability response and the MSA ready indication are in: download the board data. */
 	uint64_t size = 0;
 	int error = ENOENT;
@@ -9264,6 +9273,12 @@ sweet_wlfw_server(struct sweet_glink_channel *ch, uint32_t node, uint32_t port)
 static void
 sweet_wlfw_pump(void)
 {
+	if (is_sdm845() && g_srn_wlan_up && g_wlfw.known && g_wlfw.state == WL_FAILED && g_tftp_ch != NULL) {
+		g_srn_wlan_up = false;
+		g_wlfw.state = WL_IDLE;
+		hakios_say("mpss: sdm845 wlan_pd is UP -> retrying WLFW sequence\n");
+		sweet_wlfw_server(g_tftp_ch, g_wlfw.node, g_wlfw.port);
+	}
 	if (!g_wlfw.pending || g_tftp_ch == NULL) {
 		return;
 	}
@@ -10721,7 +10736,11 @@ wcn3990_board_setup(void)
 	}
 	if (b->wcn3990.rmtfs) {
 		g_rmtfs_phys = b->wcn3990.rmtfs;
-	} else if (b->wcn3990.rmtfs_size) {
+	} else if (is_sdm845()) {
+		/* SDM845 dipper: 2 MiB unused camera_region slice below WLAN MSA (0x8c100000) */
+		g_rmtfs_phys = 0x8bf00000ull;
+		g_rmtfs_size = 0x00200000ull;
+	} else if (g_rmtfs_phys == 0 && b->wcn3990.rmtfs_size) {
 		PE_parse_boot_argn("lowdma", &lowdma, sizeof(lowdma));
 		PE_parse_boot_argn("lowdma_mb", &low_mb, sizeof(low_mb));
 		if (lowdma != 0 && (uint64_t)low_mb * 0x100000 >= 0x400000 + g_rmtfs_size && lowdma + 0x400000 + g_rmtfs_size <= 0x100000000ull) {
