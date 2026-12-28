@@ -1,0 +1,155 @@
+name: Build dipper iOS 27.2 (24B119) identity, rootfs, and lean system image
+on:
+  workflow_dispatch:
+
+jobs:
+  ios27-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      THEOS: /tmp/theos
+      DARWIN_SDK: /tmp/theos/sdks/iPhoneOS16.5.sdk
+      DARWIN_LD: /tmp/theos/toolchain/linux/iphone/bin/ld
+      XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+      LDID: /usr/local/bin/ldid
+      BOARD: none
+      SHARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and set IOS path
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          echo "IOS=$(dirname "$PWD")/ios27" >> "$GITHUB_ENV"
+          df -h
+
+      - name: Restore XNU deps and theos cctools/SDK cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ../xnu-12377-hakios-deps
+            /tmp/theos
+          key: xnu-deps-ubuntu24-cctools-v1
+
+      - name: Install tools (7z 23+, ipsw, ldid, LLVM 20, theos ld64, libtinfo5)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential git curl python3 unzip 7zip zstd libssl-dev zlib1g-dev libncurses6 libtinfo6 libxml2 wget gnupg lsb-release software-properties-common
+          if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
+            wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+            sudo bash /tmp/llvm.sh 20
+            sudo apt-get install -y -q clang-20 lld-20 llvm-20
+          fi
+          curl -fsSL http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb -o /tmp/libtinfo5.deb
+          sudo dpkg -i /tmp/libtinfo5.deb && rm -f /tmp/libtinfo5.deb
+          if ! command -v 7z >/dev/null 2>&1 || [ "$(7z | grep -oE '7-Zip [0-9]+' | awk '{print $2}' | head -n1 || echo 0)" -lt 23 ]; then
+            sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+          fi
+          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o /tmp/ldid
+          sudo install -m 0755 /tmp/ldid /usr/local/bin/ldid && rm -f /tmp/ldid
+          curl -fsSL https://github.com/blacktop/ipsw/releases/download/v3.1.763/ipsw_3.1.763_linux_x86_64.deb -o /tmp/ipsw.deb
+          sudo dpkg -i /tmp/ipsw.deb && rm -f /tmp/ipsw.deb
+          if [ ! -x /tmp/theos/toolchain/linux/iphone/bin/ld64 ]; then
+            mkdir -p /tmp/theos/toolchain/linux/iphone
+            curl -fsSL https://github.com/sbingner/llvm-project/releases/download/v10.0.0-1/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma
+            rm -rf /tmp/tc_extract && mkdir -p /tmp/tc_extract
+            tar --lzma -xf /tmp/tc.tar.lzma -C /tmp/tc_extract
+            mv /tmp/tc_extract/ios-arm64e-clang-toolchain/* /tmp/theos/toolchain/linux/iphone/
+            rm -rf /tmp/tc.tar.lzma /tmp/tc_extract
+          fi
+          if [ ! -d /tmp/theos/sdks/iPhoneOS16.5.sdk/usr/include ]; then
+            mkdir -p /tmp/theos/sdks
+            curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/iPhoneOS16.5.sdk.tar.xz
+            tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C /tmp/theos/sdks
+            rm -f /tmp/iPhoneOS16.5.sdk.tar.xz
+          fi
+          echo '/tmp/theos/toolchain/linux/iphone/lib' | sudo tee /etc/ld.so.conf.d/theos.conf >/dev/null
+          sudo ldconfig
+          rm -f /tmp/theos/toolchain/linux/iphone/bin/ld
+          printf '%s\n' '#!/bin/sh' 'exec env LD_LIBRARY_PATH="/tmp/theos/toolchain/linux/iphone/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /tmp/theos/toolchain/linux/iphone/bin/ld64 "$@"' > /tmp/theos/toolchain/linux/iphone/bin/ld
+          chmod +x /tmp/theos/toolchain/linux/iphone/bin/ld
+          for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+            f="/tmp/theos/toolchain/linux/iphone/bin/$t"
+            if [ -f "$f" ] && head -c 2 "$f" | grep -q '#!'; then
+              sed -i 's|\$(dirname "\$0")|/tmp/theos/toolchain/linux/iphone/bin|g' "$f"
+            fi
+          done
+          mkdir -p ../xnu-12377-hakios-deps/host/bin
+          chmod +x kernel/host/xnu-clang
+          ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
+          echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
+          7z i | head -n 5
+          ipsw version
+          ldid -h 2>&1 | head -n 2
+          ln -sf /tmp/theos/toolchain/linux/iphone/bin/ld /tmp/ld64
+          /tmp/ld64 -v 2>&1
+          rm -f /tmp/ld64
+          ../xnu-12377-hakios-deps/host/bin/xnu-clang --version | head -n 1
+
+      - name: Download and unpack iOS 27.2 (24B119, iPhone12,1) IPSW
+        run: |
+          mkdir -p "$IOS"
+          curl -fSL --retry 3 -o /tmp/ipsw.ipsw "https://updates.cdn-apple.com/2026FallFCS/22a2de9b-5ef9-44b7-9ace-62f861167fd8/iPhone12,1_27.2_24B119_Restore.ipsw"
+          ls -lh /tmp/ipsw.ipsw
+          bash darwin/tools/unpack.sh /tmp/ipsw.ipsw "$IOS"
+          rm -f /tmp/ipsw.ipsw
+          ls -lh "$IOS"
+          df -h
+
+      - name: Build identity-n104ap.bin and pacstrip dyld shared cache
+        run: |
+          python3 arch/arm64/boot/mkidentity.py --blob "$IOS/identity-n104ap.bin" "$IOS/DeviceTree.bin"
+          ls -lh "$IOS/identity-n104ap.bin"
+          cc -O2 -o arch/arm64/tools/pacstrip arch/arm64/tools/pacstrip.c -lcrypto
+          rm -rf "$IOS/dyld-strip" && mkdir -p "$IOS/dyld-strip"
+          c=()
+          for f in "$IOS"/dyld/dyld_shared_cache_arm64e{,.[0-9]*}; do
+            case $f in *.symbols | *.atlas | *.map) ;; *) [ -f "$f" ] && c+=("$f") ;; esac
+          done
+          arch/arm64/tools/pacstrip cache "$IOS/dyld-strip" "${c[@]}"
+          python3 darwin/tools/fips26.py "$IOS/dyld-strip" \
+            AE2C707EB9149A03BA76C9B332CA5C2FBF758191271C221E28EACA40D8065C18 \
+            F0BBB5196E13FC74FEF80014965B915B0882AD557535BCAA07E34BA4959771D1
+          touch "$IOS/dyld-strip/.done"
+          ls -lh "$IOS/dyld-strip"
+
+      - name: Build arm64e libraries, root26-darwin.apfs, root26-dsu.apfs, and flashboot.apfs
+        run: |
+          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$PATH"
+          bash darwin/userland/inj26.sh
+          bash darwin/userland/root26-darwin.sh
+          CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
+          LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
+          $CC -I"$PWD/lib/libmini" $LD -o "$IOS/obj/stage0dsu" "$PWD/init/stage0dsu.c" "$IOS/obj/mini.o" "$IOS/obj/start.o"
+          rm -rf "$IOS/root26-dsu-tree"
+          cp -a "$IOS/root26-darwin-tree" "$IOS/root26-dsu-tree"
+          mkdir -p "$IOS/root26-dsu-tree/sbin" "$IOS/root26-dsu-tree/flash" "$IOS/root26-dsu-tree/dev"
+          cp "$IOS/obj/stage0dsu" "$IOS/root26-dsu-tree/sbin/launchd"
+          chmod 755 "$IOS/root26-dsu-tree/sbin/launchd"
+          python3 tools/apfs/mkapfs.py -z -o "$IOS/root26-dsu.apfs" hakios="$IOS/root26-dsu-tree"
+          ls -lh "$IOS/identity-n104ap.bin" "$IOS/root26-darwin.apfs" "$IOS/root26-dsu.apfs" "$IOS/flashboot.apfs"
+
+      - name: Build lean iOS 27.2 system APFS image and compress with zstd
+        run: |
+          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-lean" JB=0 python3 darwin/tools/mkimage26.py --lean "$IOS/system27-lean.apfs"
+          ls -lh "$IOS/system27-lean.apfs"
+          zstd -T0 -3 "$IOS/system27-lean.apfs" -o "$IOS/system27-lean.apfs.zst"
+          ls -lh "$IOS/system27-lean.apfs.zst"
+          df -h
+
+      - name: Upload dipper iOS 27.2 boot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dipper-ios27-boot
+          path: |
+            ${{ env.IOS }}/identity-n104ap.bin
+            ${{ env.IOS }}/root26-darwin.apfs
+            ${{ env.IOS }}/root26-dsu.apfs
+            ${{ env.IOS }}/flashboot.apfs
+
+      - name: Upload dipper iOS 27.2 lean system image (zstd)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dipper-ios27-system
+          compression-level: 0
+          path: ${{ env.IOS }}/system27-lean.apfs.zst
