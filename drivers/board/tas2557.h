@@ -45,7 +45,7 @@ tas_wraw(uint8_t reg, const uint8_t *v, unsigned n)
 		ok = i2c_gpio_write(&tas_st.bus, v[i]);
 	}
 	i2c_gpio_stop(&tas_st.bus);
-	i2c_gpio_give(&tas_st.bus);
+	i2c_gpio_give_back(&tas_st.bus);
 	return ok;
 }
 
@@ -68,7 +68,7 @@ tas_rraw(uint8_t reg, uint8_t *v, unsigned n)
 		}
 	}
 	i2c_gpio_stop(&tas_st.bus);
-	i2c_gpio_give(&tas_st.bus);
+	i2c_gpio_give_back(&tas_st.bus);
 	return ok;
 }
 
