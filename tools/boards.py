@@ -215,6 +215,7 @@ FEATURE_NEEDS = {'bluetooth-wcn-uart': ('pins', 'clocks', 'rpmh', 'spmi'), 'virt
                  'touch-gt9889': ('pins',),      # (likewise)
                  'wifi-wcn3990': ('spmi',),
                  'gpu-a618': (),
+                 'gpu-a630': (),
                  'speaker-aw88261': ('pins', 'clocks', 'rpmh', 'smmu'), 'haptic-aw86927': ('pins',),
                  'imu-lsm6dso': ('pins',), 'imu-bmi160': ('pins',),
                  'adsp': ('rpmh', 'ipc'), 'adsp-sm7150': (), 'wifi-wcn6750': ('rpmh', 'pins', 'spmi', 'ipc', 'smmu'), 'mic-wcd938x': ('pins', 'lpass')}
@@ -241,6 +242,7 @@ FEATURE_BOOTARGS = {
     'touch-gt9889': 'touchscreen=-1 looks; touchscreen=1',
     'wifi-wcn3990': 'mpss=1 (wlanprobe=8: the Wi-Fi after the modem)',
     'gpu-a618': 'gpu=1 (adreno=N: steps 1..N only)',
+    'gpu-a630': 'gpu=1 (adreno=N: steps 1..N only)',
     'speaker-aw88261': 'speaker_probe=N looks; sound=N with adsp=1',
     'haptic-aw86927': 'haptic=N',
     'haptic-pmic-ldo': 'haptic_ldo=1 looks; haptic_ldo=3 is the motor for Darwin',

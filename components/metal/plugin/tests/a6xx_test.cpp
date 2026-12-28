@@ -111,7 +111,7 @@ TEST(a6xx_load_state6_word_0) {
     CHECK_EQ(loadState6_0(0, ST6_IBO, SS6_INDIRECT, SB6_CS_SHADER, 1), 0x0076c000u);
     // the shader preload is capped at the instruction cache, and that fits the 10-bit NUM_UNIT
     CHECK_EQ(CP_LOAD_STATE6_0_NUM_UNIT(kInstrCacheSize), kInstrCacheSize << 22);
-    CHECK_EQ(kInstrCacheSize, (kA618 ? 64u : 127u));   // Mesa's instr_cache_size: a6xx_gen1 (the A618) 64, a6xx_gen4 (the A635) 127
+    CHECK_EQ(kInstrCacheSize, (kGen1 ? 64u : 127u));   // Mesa's instr_cache_size: a6xx_gen1 (A618/A630) 64, a6xx_gen4 (A635) 127
     // the source address: the low word keeps bits 31:2, the high word is whole
     CHECK_EQ(CP_LOAD_STATE6_1_EXT_SRC_ADDR(0x1000), 0x1000u);
     CHECK_EQ(CP_LOAD_STATE6_1_EXT_SRC_ADDR(0x1003), 0x1000u);
@@ -284,9 +284,9 @@ TEST(a6xx_private_memory_fields_are_scaled) {
     CHECK_EQ(A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(0x10000), 0x20u);
     // this chip: Mesa's fibers_per_sp and num_sp_cores (= num_ccu): 4096 fibers and 2 SPs on the A635, 2048 and 1 on the A618;
     // a 512-byte private memory per fiber is 2 MiB per SP (4 MiB in all) on the A635, 1 MiB on the A618
-    CHECK_EQ(kFibersPerSp, (kA618 ? 2048u : 4096u));
+    CHECK_EQ(kFibersPerSp, (kGen1 ? 2048u : 4096u));
     CHECK_EQ(kNumSpCores, (kA618 ? 1u : 2u));
-    CHECK_EQ(A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(512 * kFibersPerSp), (kA618 ? 256u : 512u));
+    CHECK_EQ(A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(512 * kFibersPerSp), (kGen1 ? 256u : 512u));
 }
 
 TEST(a6xx_dispatch_words) {
@@ -387,14 +387,14 @@ TEST(a6xx_batch_start_words) {
     for (const RegWrite& w : kStaticState) {
         CHECK(w.reg >= 0x0e12 && w.reg <= 0xbe04);
     }
-    CHECK_EQ(kMagicTpl1DbgEcoCntl, (kA618 ? 0x00108000u : 83918848u));
+    CHECK_EQ(kMagicTpl1DbgEcoCntl, (kGen1 ? 0x00108000u : 83918848u));
     CHECK_EQ(kMagicRbDbgEcoCntl, 68157440u);
-    CHECK_EQ(kMagicVpcDbgEcoCntl, (kA618 ? 0u : 33554432u));
-    CHECK_EQ(kMagicSpChickenBits, (kA618 ? 0x430u : 5120u));
-    // KGSL adreno_a6xx.c:943 writes 1 on the A618 (the phone's own kernel); Mesa 25.0.7 writes 4
-    CHECK_EQ(kChipId, (kA618 ? 0x06010800u : 0x06030500u));
-    CHECK_EQ(kMagicUcheClientPf, (kA618 ? 1u : 132u));
-    CHECK_EQ(kMagicRbUnknown8E01, (kA618 ? 1u : 0u));   // Mesa 25.0.7's a618 entry; the A635's is 0
+    CHECK_EQ(kMagicVpcDbgEcoCntl, (kGen1 ? 0u : 33554432u));
+    CHECK_EQ(kMagicSpChickenBits, (kA630 ? 0x1430u : (kA618 ? 0x430u : 5120u)));
+    // KGSL adreno_a6xx.c:943 writes 1 on the A618; Mesa writes 4 on A630
+    CHECK_EQ(kChipId, (kA630 ? 0x06030002u : (kA618 ? 0x06010800u : 0x06030500u)));
+    CHECK_EQ(kMagicUcheClientPf, (kA630 ? 4u : (kA618 ? 1u : 132u)));
+    CHECK_EQ(kMagicRbUnknown8E01, (kGen1 ? 1u : 0u));   // Mesa a6xx_gen1 (A618/A630) is 1; A635 is 0
     CHECK_EQ(kBorderColorBytes, 32768u);
 }
 

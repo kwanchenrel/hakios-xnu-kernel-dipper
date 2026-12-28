@@ -72,6 +72,7 @@ enum {
 	HAKIOS_HAS_ADSP_SM7150     = 1u << 29,  /* an SM7150's audio DSP, as the Mi 9T has it: no IPCC (APCS doorbells), its numbers
 	                                         * in board/adsp.c's chip_sm7150(), no adsp { } or ipc { } needed (board/adsp.c) */
 	HAKIOS_HAS_GPU_A618        = 1u << 28,  /* an SM7150's Adreno 618, as the Pixel 4a has it (board/adreno_a618.c) */
+	HAKIOS_HAS_GPU_A630        = 1u << 31,  /* an SDM845's Adreno 630, as the Mi 8 has it (board/adreno_a630.c) */
 	HAKIOS_HAS_CPUFREQ_SCMI = 1u << 16,     /* CPU performance queries via SCMI */
 	HAKIOS_HAS_LED_PM6150L     = 1u << 30,  /* two LEDs on a PM6150L's tri-LED module, green on its second LPG and blue
 	                                         * on its third; the PMIC is torch { }'s (board/led.c) */

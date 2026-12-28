@@ -20,11 +20,14 @@ CHIP      ?=
 ifeq ($(strip $(CHIP)),618)
 override CXXFLAGS += -DHAKIOS_METAL_A618=1
 endif
+ifeq ($(strip $(CHIP)),630)
+override CXXFLAGS += -DHAKIOS_METAL_A630=1
+endif
 SAN       ?=
 ifneq ($(SAN),)
 override CXXFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
 endif
-HOSTOUT   = out/host$(if $(filter 618,$(strip $(CHIP))),-618)$(if $(SAN),-$(SAN))
+HOSTOUT   = out/host$(if $(filter 618 630,$(strip $(CHIP))),-$(strip $(CHIP)))$(if $(SAN),-$(SAN))
 .DEFAULT_GOAL := test
 
 # The host tools that make shader kernels into fixtures (tools/kernels.mk), and the link of Mesa's compiler libraries
@@ -46,7 +49,7 @@ IOS_ARCH  ?= arm64
 ifneq ($(strip $(MESA)),)
 override CXXFLAGS += -DHAKIOS_METAL_MESA $(HAKIOS_METAL_MESA_CXXFLAGS)
 HOSTLIBS  += $(HAKIOS_METAL_MESA_LIBS)
-HOSTOUT   = out/host-mesa$(if $(filter 618,$(strip $(CHIP))),-618)$(if $(SAN),-$(SAN))
+HOSTOUT   = out/host-mesa$(if $(filter 618 630,$(strip $(CHIP))),-$(strip $(CHIP)))$(if $(SAN),-$(SAN))
 endif
 # the SDK: DARWIN_SDK (as kernel/build.sh takes it), or as hakios lays it out: theos, or on macOS xnu-deps/theos-mac
 SDK       ?= $(abspath $(firstword $(wildcard $(DARWIN_SDK) $(THEOS)/sdks/iPhoneOS16.5.sdk $(HAKIOS)/xnu-deps/theos-mac/sdks/iPhoneOS16.5.sdk $(HOME)/theos/sdks/iPhoneOS16.5.sdk)))
@@ -113,6 +116,9 @@ darwin: ios
 IOS_CXXFLAGS = -std=c++17 -O2 -Wall -Wextra -Werror
 ifeq ($(strip $(CHIP)),618)
 IOS_CXXFLAGS += -DHAKIOS_METAL_A618=1
+endif
+ifeq ($(strip $(CHIP)),630)
+IOS_CXXFLAGS += -DHAKIOS_METAL_A630=1
 endif
 # IOS_CPU: the processor the phone's objects are for (darwin/userland/env.sh names it), none: any arm64
 IOS_CXXFLAGS += $(if $(IOS_CPU),-mcpu=$(IOS_CPU))

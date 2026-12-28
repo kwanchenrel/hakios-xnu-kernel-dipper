@@ -4844,6 +4844,25 @@ wp_mgmt_rx(const uint8_t *t, uint32_t len)
 			wp.bss[k].seen = 1;
 			if (rxmhz == bssmhz) {
 				wp.bss[k].rssi = (int8_t)MAX(-128, MIN(127, (int)hd[1] - 95));
+				wp.bss[k].cap = (uint16_t)(fr[34] | (fr[35] << 8));
+				{
+					uint32_t max_ie = (uint32_t)sizeof(wp.bss[k].ie);
+					uint32_t valid_ie = 0;
+					for (uint32_t o = 36; o + 2u <= frl; ) {
+						uint8_t l = fr[o + 1];
+						if (o + 2u + l > frl) {
+							break;
+						}
+						if ((o - 36u) + 2u + l <= max_ie) {
+							valid_ie = (o - 36u) + 2u + l;
+						}
+						o += 2u + l;
+					}
+					if (valid_ie > 0 && swu_ie_find(fr + 36, valid_ie, 48) != NULL) {
+						wp.bss[k].ie_len = (uint16_t)valid_ie;
+						memcpy(wp.bss[k].ie, fr + 36, valid_ie);
+					}
+				}
 			}
 			if (wp.bss[k].ssid[0] == 0) {
 				const uint8_t *ssid_ie = swu_ie_find(fr + 36, frl - 36, 0);
@@ -4851,7 +4870,7 @@ wp_mgmt_rx(const uint8_t *t, uint32_t len)
 					unsigned n = MIN((unsigned)ssid_ie[1], 32u);
 					for (unsigned i = 0; i < n; i++) {
 						uint8_t ch = ssid_ie[2 + i];
-						wp.bss[k].ssid[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
+						wp.bss[k].ssid[i] = (ch >= 0x20 && ch != 0x7f) ? (char)ch : '?';
 					}
 					wp.bss[k].ssid[n] = 0;
 				}
@@ -4886,7 +4905,7 @@ wp_mgmt_rx(const uint8_t *t, uint32_t len)
 				unsigned n = MIN((unsigned)l, 32u);
 				for (unsigned i = 0; i < n; i++) {
 					uint8_t ch = fr[o + 2 + i];
-					wp.bss[k].ssid[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
+					wp.bss[k].ssid[i] = (ch >= 0x20 && ch != 0x7f) ? (char)ch : '?';
 				}
 				wp.bss[k].ssid[n] = 0;
 			}
@@ -10660,6 +10679,9 @@ hakios_mpss_sm7150_start(void)
 		if (g_dark_idle_ms < 100) g_dark_idle_ms = 100;
 	}
 	PE_parse_boot_argn("glink_trace", &g_glink_trace, sizeof(g_glink_trace));
+	if (is_sdm845()) {
+		g_wifi_ps = 0;
+	}
 	PE_parse_boot_argn("wifi_ps", &g_wifi_ps, sizeof(g_wifi_ps));
 	PE_parse_boot_argn("wlan_fast", &g_wlan_fast, sizeof(g_wlan_fast));
 	PE_parse_boot_argn("wlan_switch", &g_wlan_switch, sizeof(g_wlan_switch));
