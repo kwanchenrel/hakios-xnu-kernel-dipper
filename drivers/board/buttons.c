@@ -367,6 +367,15 @@ buttons_poll(void)
 			}
 		}
 	}
+	{
+		static bool combo_lock_down;
+		bool both = volume_up.usable && volume_down.usable && volume_up.down && volume_down.down;
+		if (both != combo_lock_down) {
+			combo_lock_down = both;
+			printf("buttons: vol-up+vol-down combo %s -> lock\n", both ? "pressed" : "released");
+			hakios_touch_post(both ? HAKIOS_BUTTON_DOWN : HAKIOS_BUTTON_UP, HAKIOS_BUTTON_LOCK, 0, 0);
+		}
+	}
 }
 
 /* Step 3: is each peripheral what the registers above are those of? */

@@ -6,7 +6,7 @@
 	description = "Xiaomi Mi 8 (dipper)";
 	soc = "sdm845";
 
-	features = <>;
+	features = "buttons-pmic", "cpufreq-epss", "ddr-rpmh";
 
 	// The panel: dsi_gvo_rm69299_fhd_cmd_display ("gvo fhd cmd dsi panel")
 	backlight {
@@ -19,10 +19,15 @@
 	};
 
 	buttons {
-		pon = <0x208>;
-		pon-name = "the PMI8998's power-on block";
+		pon = <0x008>;
+		pon-name = "the PM8998's power-on block";
 		volume-up = <0x0c5>;
 		volume-up-name = "GPIO6 of the PM8998";
+	};
+
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM8998's RTC";
 	};
 
 	mic {

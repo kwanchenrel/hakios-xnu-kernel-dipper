@@ -37,6 +37,7 @@ extern void hakios_battery_qg_init(void);      /* bsd/dev/board/battery_qg.c */
 extern void hakios_battery_pmic_init(void);    /* bsd/dev/board/battery_pmic.c */
 extern void hakios_cmdline_report(void);       /* bsd/dev/board/cmdline.c */
 extern void hakios_rtc_init(void);              /* bsd/dev/board/rtc.c */
+extern void mi8_fts_init(void);                 /* bsd/dev/board/mi8_fts.c */
 
 /* The touch screen: the driver of the controller this board has, if it lists one. */
 static void
@@ -72,6 +73,7 @@ touch_controller_init(void)
 		/* boot-arg touchscreen=1 asks for the touch screen; read here only to say that this board has none */
 		hakios_say("touch: touchscreen=%d, but this board's board.dts lists no touch controller (\"touch-...\")\n", asked);
 	}
+	mi8_fts_init();
 }
 
 void

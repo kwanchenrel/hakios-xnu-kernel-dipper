@@ -17,6 +17,14 @@
 		dsi0 = <0x0ae94000>;
 	};
 
+	pins {
+		tlmm = <0x03400000>;
+	};
+
+	smmu {
+		apps = <0x15000000>;
+	};
+
 	spmi {
 		core = <0x0c440000>;
 		cnfg = <0x0c40a000>;
