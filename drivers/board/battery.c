@@ -24,6 +24,8 @@
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/errno.h>
+#include <sys/msgbuf.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
 
@@ -61,6 +63,38 @@ static int battery_temperature_known_c = -273;  /* the best known, which a sourc
 static uint64_t battery_updates, battery_failures;
 
 SYSCTL_NODE(_kern, OID_AUTO, hakios, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "the values HakiOS' drivers keep");
+
+static int
+hakios_dmesg_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	struct msgbuf *mb = msgbufp;
+	size_t size, bufx;
+	int err = 0;
+
+	if (mb == NULL || mb->msg_bufc == NULL || mb->msg_size <= 0) {
+		return ENOENT;
+	}
+	size = (size_t)mb->msg_size;
+	bufx = mb->msg_bufx >= 0 ? (size_t)mb->msg_bufx : 0;
+	if (bufx > size) {
+		bufx = 0;
+	}
+	if (req->oldptr == USER_ADDR_NULL) {
+		req->oldidx = size;
+		return 0;
+	}
+	if (bufx < size && mb->msg_bufc[bufx] != '\0') {
+		err = SYSCTL_OUT(req, mb->msg_bufc + bufx, size - bufx);
+	}
+	if (err == 0 && bufx > 0) {
+		err = SYSCTL_OUT(req, mb->msg_bufc, bufx);
+	}
+	return err;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, dmesg, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, hakios_dmesg_sysctl, "-", "kernel message buffer (unwrapped ring)");
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_soc, CTLFLAG_RD | CTLFLAG_LOCKED,
     &battery_soc_percent, 0, "battery state of charge, 0..100 percent, or -1 if unknown");
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_voltage_mv, CTLFLAG_RD | CTLFLAG_LOCKED,
