@@ -1,0 +1,60 @@
+name: Build dipper hakios_diag (arm64e)
+on:
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DARWIN_SDK: /tmp/theos/sdks/iPhoneOS16.5.sdk
+      XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore XNU deps and theos SDK cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ../xnu-12377-hakios-deps
+            /tmp/theos
+          key: xnu-deps-ubuntu24-cctools-v1
+
+      - name: Install tools (LLVM 20, ldid, SDK if cache missed)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential curl libssl-dev
+          if ! sudo apt-get install -y -q clang-20 lld-20 llvm-20; then
+            wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+            sudo bash /tmp/llvm.sh 20
+            sudo apt-get install -y -q clang-20 lld-20 llvm-20
+          fi
+          curl -fsSL https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 -o /tmp/ldid
+          sudo install -m 0755 /tmp/ldid /usr/local/bin/ldid && rm -f /tmp/ldid
+          if [ ! -d /tmp/theos/sdks/iPhoneOS16.5.sdk/usr/include ]; then
+            mkdir -p /tmp/theos/sdks
+            curl -fsSL https://github.com/theos/sdks/releases/download/master-146e41f/iPhoneOS16.5.sdk.tar.xz -o /tmp/sdk.tar.xz
+            tar -xf /tmp/sdk.tar.xz -C /tmp/theos/sdks
+            rm -f /tmp/sdk.tar.xz
+          fi
+          mkdir -p ../xnu-12377-hakios-deps/host/bin
+          chmod +x kernel/host/xnu-clang kernel/host/llvm/ld
+          ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
+          ln -sfn "$PWD/kernel/host/llvm/ld" ../xnu-12377-hakios-deps/host/bin/ld64
+          echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
+
+      - name: Build hakios_diag (arm64)
+        run: |
+          export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$XNU_CLANG_DIR:$PATH"
+          mkdir -p /tmp/diag-out
+          "$XNU_CLANG_DIR/clang" --target=arm64-apple-ios16.5 \
+            -isysroot "$DARWIN_SDK" -fuse-ld=lld -O2 -Wall \
+            darwin/userland/hakios_diag.c -o /tmp/diag-out/hakios_diag
+          ldid -Cadhoc -S /tmp/diag-out/hakios_diag
+          ls -lh /tmp/diag-out/hakios_diag
+
+      - name: Upload hakios_diag
+        uses: actions/upload-artifact@v4
+        with:
+          name: dipper-hakios-diag
+          path: /tmp/diag-out/
