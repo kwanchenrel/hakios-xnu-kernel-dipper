@@ -316,7 +316,9 @@ extern "C" uint64_t hakios_lowdma_take(size_t bytes, uint8_t ** virt);
 #define SCANOUT_PIECE           (6u << 20)      /* the state page and 828x1792 a row of 3328 bytes, with room */
 static struct {
 	IOMemoryDescriptor * memory;
+	IOMemoryMap * kmap;
 	uint8_t * kbase;
+	uint32_t idleRetain;
 	bool busy;
 	bool lowdma;
 } gScanoutPool[SCANOUT_SURFACES];
@@ -339,6 +341,7 @@ MiniIOSurfaceScanoutSize(uint32_t width, uint32_t height)
 			continue;
 		}
 		IOMemoryDescriptor * memory = NULL;
+		IOMemoryMap * kmap = NULL;
 		uint8_t * kbase = NULL;
 		bool lowdma = false;
 
@@ -366,16 +369,25 @@ MiniIOSurfaceScanoutSize(uint32_t width, uint32_t height)
 				    SCANOUT_PIECE, kIODirectionInOut);
 
 				if (desc != NULL && desc->prepare() == kIOReturnSuccess) {
-					memory = desc;
-					kbase = virt;
-					lowdma = true;
+					kmap = desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache);
+					if (kmap != NULL && kmap->getVirtualAddress() != 0) {
+						memory = desc;
+						kbase = (uint8_t *) kmap->getVirtualAddress();
+						lowdma = true;
+					} else {
+						OSSafeReleaseNULL(kmap);
+						desc->complete();
+						desc->release();
+					}
 				} else if (desc != NULL) {
 					desc->release();
 				}
 			}
 		}
 		gScanoutPool[i].memory = memory;
+		gScanoutPool[i].kmap = kmap;
 		gScanoutPool[i].kbase = kbase;
+		gScanoutPool[i].idleRetain = memory != NULL ? memory->getRetainCount() : 0;
 		gScanoutPool[i].busy = false;
 		gScanoutPool[i].lowdma = lowdma;
 		made += memory != NULL;
@@ -397,7 +409,8 @@ scanoutPieceTake(vm_size_t bytes, uint8_t ** kbaseOut, bool * lowdmaOut)
 	}
 	IOLockLock(gScanoutPoolLock);
 	for (unsigned i = 0; i < SCANOUT_SURFACES && memory == NULL; i++) {
-		if (gScanoutPool[i].memory != NULL && !gScanoutPool[i].busy) {
+		if (gScanoutPool[i].memory != NULL && !gScanoutPool[i].busy &&
+		    gScanoutPool[i].memory->getRetainCount() == gScanoutPool[i].idleRetain) {
 			gScanoutPool[i].busy = true;
 			memory = gScanoutPool[i].memory;
 			kbase = gScanoutPool[i].kbase;

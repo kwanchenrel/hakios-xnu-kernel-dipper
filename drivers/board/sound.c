@@ -629,6 +629,7 @@ static struct {
 } space;
 static vm_offset_t buffer;              /* BUFFER_BYTES of ours, the periods (and MIC_BYTES behind them: the microphones') */
 static uint64_t buffer_address;         /* as the DSP is to know it */
+static char sound_diag_str[160] = "not-started";
 
 static bool
 space_find(void)
@@ -638,12 +639,14 @@ space_find(void)
 	uint32_t idr1 = get(&apps_smmu, "idr1", SMMU_IDR1), matches = idr0 & 0xff, contexts = idr1 & 0xff;
 
 	if (scr0 & 1u << 3) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-16bit");
 		say("sound: this SMMU numbers its streams with 16 bits, which nothing here is written for\n");
 		return false;
 	}
 	space.page = idr1 >> 31 ? 0x10000 : 0x1000;
 	space.pages = 2u << (idr1 >> 28 & 7);
 	if (2 * space.pages * space.page != 0x80000 && 2 * space.pages * space.page != 0x100000) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-size(%u,%#x)", space.pages, space.page);
 		say("sound: the SMMU says it has 2 x %u pages of %#x bytes (expected 512K or 1M): its contexts are not looked for\n",
 		    space.pages, space.page);
 		return false;
@@ -670,6 +673,7 @@ space_find(void)
 					space.passed = true;
 					return true;
 				}
+				snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-smr-used(n=%u,s2cr=%#x)", n, s2cr);
 				say("sound: ... and does not let it through untranslated: it is somebody's, and is left alone\n");
 				return false;
 			}
@@ -687,30 +691,36 @@ space_find(void)
 		say("sound: no second free match register for the FastRPC stream %#x: FastRPC gets no memory here\n", FASTRPC_STREAM);
 		space.fastrpc_ok = false;
 	}
-	for (space.context = 0; space.context < contexts && used[space.context]; space.context++) {
-	}
-	if (space.match == ~0u || space.context >= contexts) {
-		say("sound: the SMMU has no match register or no context left\n");
+	if (space.match == ~0u) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-no-smr(m=%u)", matches);
+		say("sound: the SMMU has no match register left\n");
 		return false;
 	}
 	apps_smmu_second.phys = apps_smmu.phys + space.page;
-	if (apps_smmu_context.phys != apps_smmu.phys + (space.pages + space.context) * space.page) {
-		/*
-		 * A context other than the one an earlier look found (that look came to nothing, or the one it found was
-		 * given back and taken by somebody else since): mapped where it is. The mapping of the old one would have
-		 * this one's registers written into that one -- which may be the Wi-Fi's or the modem's by now.
-		 */
-		apps_smmu_context.phys = apps_smmu.phys + (space.pages + space.context) * space.page;
-		apps_smmu_context.base = 0;
+	bool ctx_ok = false;
+	for (uint32_t c = 0; c < contexts; c++) {
+		if (used[c]) {
+			continue;
+		}
+		if (apps_smmu_context.phys != apps_smmu.phys + (space.pages + c) * space.page) {
+			apps_smmu_context.phys = apps_smmu.phys + (space.pages + c) * space.page;
+			apps_smmu_context.base = 0;
+		}
+		uint32_t sctlr = get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR);
+		if ((sctlr & 1) == 0) {
+			space.context = c;
+			space.old_sctlr = sctlr;
+			ctx_ok = true;
+			break;
+		}
+	}
+	if (!ctx_ok) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-no-ctx(m=%u,c=%u)", space.match, contexts);
+		say("sound: the SMMU has no free disabled context left (of %u)\n", contexts);
+		return false;
 	}
 	say("sound: the boot chain has set nothing up for stream %#x; free: match register %u (smr %#x, s2cr %#x) and context %u, at "
 	    "%#x\n", AUDIO_STREAM, space.match, space.old_smr, space.old_s2cr, space.context, apps_smmu_context.phys);
-	space.old_sctlr = get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR);
-	if (space.old_sctlr & 1) {
-		say("sound: CONTEXT %u IS SWITCHED ON although no stream is sent through it: it is somebody's, and is left alone\n",
-		    space.context);
-		return false;
-	}
 	space.found = true;
 	return true;
 }
@@ -784,6 +794,7 @@ space_on(void)
 	put(&apps_smmu_context, "tlbsync", SMMU_CB_TLBSYNC, 1);
 	for (unsigned ms = 0; rd(apps_smmu_context.base + SMMU_CB_TLBSTATUS) & 1; ms++) {
 		if (ms == 100) {
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-tlb(c=%u)", space.context);
 			say("sound: the SMMU does not finish forgetting old translations\n");
 			return false;
 		}
@@ -796,6 +807,9 @@ space_on(void)
 	if (get(&apps_smmu, "smr", smr) != sees || (get(&apps_smmu, "s2cr", s2cr) & 0x300ff) != space.context ||
 	    !(get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR) & 1) ||
 	    get(&apps_smmu_context, "ttbr0, low", SMMU_CB_TTBR0) != (uint32_t)table_root) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-wr(m=%u,c=%u,smr=%#x,s2cr=%#x,sctlr=%#x)",
+		    space.match, space.context, get(&apps_smmu, "smr", smr), get(&apps_smmu, "s2cr", s2cr),
+		    get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR));
 		say("sound: THE SMMU DID NOT TAKE WHAT WAS WRITTEN: stream %#x is not going through context %u\n", AUDIO_STREAM,
 		    space.context);
 		space_off();            /* (nobody uses it now: what was written is put back, not left behind) */
@@ -1976,8 +1990,6 @@ take_down(void)
 	lck_mtx_unlock(&sound_lock);
 }
 
-static char sound_diag_str[160] = "not-started";
-
 void
 hakios_sound_diag_snapshot(char *buf, size_t size)
 {
@@ -2027,7 +2039,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		ok = shared_get(0);
 		lck_mtx_unlock(&hakios_smmu_lock);
 		if (!ok) {
-			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-shared_get");
+			if (strncmp(sound_diag_str, "fail:", 5) != 0) {
+				snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-shared_get");
+			}
 			goto out;
 		}
 		ok = false;
