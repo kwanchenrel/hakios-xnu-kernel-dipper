@@ -492,6 +492,8 @@ static void scanoutOnLatch(void);
 static uint32_t gScanoutSettled, gScanoutWaits;  /* stats: flips found latched, flips that waited for the one before */
 static uint64_t gScanoutWaited, gScanoutWaitedMax;      /* ... and for how long (absolute time) */
 static uint32_t gScanoutFrames, gScanoutCopied, gScanoutWhy[9];
+static uint32_t gDiagScTotal, gDiagCpTotal, gDiagLastHeld, gDiagLastStale;
+static uint64_t gDiagLastFps, gDiagLastDrawUs, gDiagLastGpuUs, gDiagLastBeatUs;
 
 struct panel_scan {
 	bool            ok;
@@ -3625,7 +3627,15 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		absolutetime_to_nanoseconds(fStatDrawing, &drawing);
 		absolutetime_to_nanoseconds(fStatWaiting, &waiting);
 		absolutetime_to_nanoseconds(fStatBeatWait, &beat);
-		IOLog("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
+		gDiagScTotal += gScanoutFrames;
+		gDiagCpTotal += gScanoutCopied;
+		gDiagLastFps = fStatFrames * NSEC_PER_SEC / nanos;
+		gDiagLastDrawUs = drawing / fStatFrames / NSEC_PER_USEC;
+		gDiagLastGpuUs = waiting / fStatFrames / NSEC_PER_USEC;
+		gDiagLastBeatUs = fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0;
+		gDiagLastHeld = fStatHeld;
+		gDiagLastStale = fStatStale;
+		printf("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
 		    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
 		    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
 		    fStatFrames * NSEC_PER_SEC / nanos, drawing / fStatFrames / NSEC_PER_USEC,
@@ -4490,10 +4500,12 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 
 	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
 	snprintf(buf, size,
-	    "scanout=%u ready=%u gaveup=%u ring=%u/%u fails=%u drop=%llu def=%u to=%llu te_on=%u te_irq=%llu te_spur=%llu line=%u",
-	    gScanout, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
-	    gScanoutRingOn ? 1u : 0u, gScanoutRingFailed ? 1u : 0u,
-	    gScanoutFails, (unsigned long long)gScanoutDropped, gScanoutDeferred,
-	    (unsigned long long)gScanoutTimedOut, gTeVsync,
-	    (unsigned long long)irqs, (unsigned long long)spur, line);
+	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu",
+	    gScanout, gScanoutRing, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
+	    gDiagScTotal + gScanoutFrames, gDiagCpTotal + gScanoutCopied,
+	    gScanoutWhy[0], gScanoutWhy[1], gScanoutWhy[2], gScanoutWhy[3],
+	    gScanoutWhy[4], gScanoutWhy[5], gScanoutWhy[6],
+	    (unsigned long long)gDiagLastFps, (unsigned long long)gDiagLastDrawUs,
+	    (unsigned long long)gDiagLastGpuUs, (unsigned long long)gDiagLastBeatUs,
+	    gDiagLastHeld, gDiagLastStale, (unsigned long long)irqs);
 }
