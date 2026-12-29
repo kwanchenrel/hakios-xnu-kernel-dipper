@@ -311,13 +311,17 @@ static uint32_t gScanoutRefused;
  * for one by one when the window server makes its surfaces, half a minute later, a third of them came in pieces and
  * every third frame was copied (whole screen) between two fetched ones (small at the corner): flicker.
  */
-static bool memoryOnePiece(IOBufferMemoryDescriptor * memory);
+static bool memoryOnePiece(IOMemoryDescriptor * memory);
+extern "C" uint64_t hakios_lowdma_take(size_t bytes, uint8_t ** virt);
 #define SCANOUT_PIECE           (6u << 20)      /* the state page and 828x1792 a row of 3328 bytes, with room */
 static struct {
-	IOBufferMemoryDescriptor * memory;
+	IOMemoryDescriptor * memory;
+	uint8_t * kbase;
 	bool busy;
+	bool lowdma;
 } gScanoutPool[SCANOUT_SURFACES];
 static IOLock * gScanoutPoolLock;
+static bool gScanoutNoLowRam;
 
 void
 MiniIOSurfaceScanoutSize(uint32_t width, uint32_t height)
@@ -334,15 +338,46 @@ MiniIOSurfaceScanoutSize(uint32_t width, uint32_t height)
 			made++;
 			continue;
 		}
-		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous, SCANOUT_PIECE, 0xfffff000ULL);
+		IOMemoryDescriptor * memory = NULL;
+		uint8_t * kbase = NULL;
+		bool lowdma = false;
 
-		if (memory != NULL && !memoryOnePiece(memory)) {
-			memory->release();
-			memory = NULL;
+		if (!gScanoutNoLowRam) {
+			IOBufferMemoryDescriptor * buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+			    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous, SCANOUT_PIECE, 0xfffff000ULL);
+
+			if (buf != NULL && !memoryOnePiece(buf)) {
+				buf->release();
+				buf = NULL;
+			}
+			if (buf != NULL) {
+				memory = buf;
+				kbase = (uint8_t *) buf->getBytesNoCopy();
+			} else {
+				gScanoutNoLowRam = true;
+			}
+		}
+		if (memory == NULL) {
+			uint8_t * virt = NULL;
+			uint64_t phys = hakios_lowdma_take(SCANOUT_PIECE, &virt);
+
+			if (phys != 0 && virt != NULL && phys + SCANOUT_PIECE <= (1ULL << 32)) {
+				IOMemoryDescriptor * desc = IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress) phys,
+				    SCANOUT_PIECE, kIODirectionInOut);
+
+				if (desc != NULL && desc->prepare() == kIOReturnSuccess) {
+					memory = desc;
+					kbase = virt;
+					lowdma = true;
+				} else if (desc != NULL) {
+					desc->release();
+				}
+			}
 		}
 		gScanoutPool[i].memory = memory;
+		gScanoutPool[i].kbase = kbase;
 		gScanoutPool[i].busy = false;
+		gScanoutPool[i].lowdma = lowdma;
 		made += memory != NULL;
 	}
 	IOLog("MiniIOSurface: scan-out: %u of %u pieces of %u KB in one piece below 4 GB, taken at the start\n", made,
@@ -350,10 +385,12 @@ MiniIOSurfaceScanoutSize(uint32_t width, uint32_t height)
 }
 
 /* A piece of the pool for a surface of `bytes` (with its state page), or NULL; zeroed, as new memory is. */
-static IOBufferMemoryDescriptor *
-scanoutPieceTake(vm_size_t bytes)
+static IOMemoryDescriptor *
+scanoutPieceTake(vm_size_t bytes, uint8_t ** kbaseOut, bool * lowdmaOut)
 {
-	IOBufferMemoryDescriptor * memory = NULL;
+	IOMemoryDescriptor * memory = NULL;
+	uint8_t * kbase = NULL;
+	bool lowdma = false;
 
 	if (gScanoutPoolLock == NULL || bytes > SCANOUT_PIECE) {
 		return NULL;
@@ -363,6 +400,8 @@ scanoutPieceTake(vm_size_t bytes)
 		if (gScanoutPool[i].memory != NULL && !gScanoutPool[i].busy) {
 			gScanoutPool[i].busy = true;
 			memory = gScanoutPool[i].memory;
+			kbase = gScanoutPool[i].kbase;
+			lowdma = gScanoutPool[i].lowdma;
 			memory->retain();
 		}
 	}
@@ -376,15 +415,17 @@ scanoutPieceTake(vm_size_t bytes)
 		}
 	}
 	if (memory != NULL) {
-		bzero(memory->getBytesNoCopy(), bytes);
-		surfaceMemoryWriteBack(memory->getBytesNoCopy(), bytes);
+		bzero(kbase, bytes);
+		surfaceMemoryWriteBack(kbase, bytes);
+		*kbaseOut = kbase;
+		*lowdmaOut = lowdma;
 	}
 	return memory;
 }
 
 /* true if `memory` is a piece of the pool: then it is given back to it (the surface's reference dropped) */
 static bool
-scanoutPieceBack(IOBufferMemoryDescriptor * memory)
+scanoutPieceBack(IOMemoryDescriptor * memory)
 {
 	bool ours = false;
 
@@ -407,20 +448,23 @@ scanoutPieceBack(IOBufferMemoryDescriptor * memory)
 
 /* The memory is one piece below 4 GB (its state page, then the pixels). */
 static bool
-memoryOnePiece(IOBufferMemoryDescriptor * memory)
+memoryOnePiece(IOMemoryDescriptor * memory)
 {
 	IOByteCount length = 0;
 	addr64_t phys = memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
 
-	return phys != 0 && length >= memory->getCapacity() && phys + memory->getCapacity() <= (1ULL << 32);
+	return phys != 0 && length >= memory->getLength() && phys + memory->getLength() <= (1ULL << 32);
 }
 
 /* Memory for a surface: the state page and `bytes` after it, all zeroes. `contiguous`: in one piece, below 4 GB. */
-static IOBufferMemoryDescriptor *
-surfaceMemory(vm_size_t bytes, bool contiguous)
+static IOMemoryDescriptor *
+surfaceMemory(vm_size_t bytes, bool contiguous, uint8_t ** kbaseOut, bool * lowdmaOut)
 {
 	IOBufferMemoryDescriptor * memory = NULL;
 	bool clear = false;
+
+	*kbaseOut = NULL;
+	*lowdmaOut = false;
 
 	if (bytes >= SURFACE_KEEP_FROM && gSurfaceKeptLock != NULL) {
 		IOLockLock(gSurfaceKeptLock);
@@ -444,9 +488,13 @@ surfaceMemory(vm_size_t bytes, bool contiguous)
 		}
 	}
 	if (memory == NULL && contiguous) {
-		memory = scanoutPieceTake(bytes);
+		IOMemoryDescriptor * pooled = scanoutPieceTake(bytes, kbaseOut, lowdmaOut);
+
+		if (pooled != NULL) {
+			return pooled;
+		}
 	}
-	if (memory == NULL && contiguous) {
+	if (memory == NULL && contiguous && !gScanoutNoLowRam) {
 		memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
 		    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous, bytes, 0xfffff000ULL);
 		if (memory != NULL && !memoryOnePiece(memory)) {
@@ -468,6 +516,10 @@ surfaceMemory(vm_size_t bytes, bool contiguous)
 		if (memory != NULL) {
 			surfaceMemoryWriteBack(memory->getBytesNoCopy(), memory->getCapacity());
 		}
+	}
+	if (memory != NULL) {
+		*kbaseOut = (uint8_t *) memory->getBytesNoCopy();
+		*lowdmaOut = false;
 	}
 	return memory;
 }
@@ -507,13 +559,19 @@ surfaceHeldSaid(IOBufferMemoryDescriptor * memory, const MiniIOSurface * s)
 }
 
 static void
-surfaceMemoryBack(IOBufferMemoryDescriptor * memory, MiniIOSurface * s)
+surfaceMemoryBack(IOMemoryDescriptor * desc, MiniIOSurface * s)
 {
+	IOBufferMemoryDescriptor * memory;
 	IOBufferMemoryDescriptor * evicted = NULL;
 	const uint32_t sid = s->sid;
 
-	if (scanoutPieceBack(memory)) {
+	if (scanoutPieceBack(desc)) {
 		return;                 /* (back to the pool: never into the kept places, whose pieces anybody may take) */
+	}
+	memory = OSDynamicCast(IOBufferMemoryDescriptor, desc);
+	if (memory == NULL) {
+		desc->release();
+		return;
 	}
 	if (memory->getCapacity() >= SURFACE_KEEP_FROM && memory->getRetainCount() != 1) {
 		surfaceHeldSaid(memory, s);
@@ -1061,15 +1119,14 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		}
 	}
 
-	s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), scanout);
-	if (s->memory == NULL) {
+	s->memory = surfaceMemory((vm_size_t) PAGE_SIZE + (wrapped ? 0 : alloc), scanout, &s->kbase, &s->lowdmaPool);
+	if (s->memory == NULL || s->kbase == NULL) {
 		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
 		    gSurfaceBytes >> 20);
 		s->release();
 		*error = kIOReturnNoMemory;
 		return NULL;
 	}
-	s->kbase = (uint8_t *) s->memory->getBytesNoCopy();
 	s->values = OSDictionary::withCapacity(4);
 	s->kpixels = s->kbase + PAGE_SIZE;
 	s->scanoutAddr = 0;
@@ -1078,7 +1135,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 		IOByteCount length = 0;
 		addr64_t phys = s->memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
 
-		if (phys != 0 && length >= s->memory->getCapacity() && phys + s->memory->getCapacity() <= (1ULL << 32)) {
+		if (phys != 0 && length >= s->memory->getLength() && phys + s->memory->getLength() <= (1ULL << 32)) {
 			s->scanoutAddr = (uint32_t) (phys + PAGE_SIZE + offset);
 			OSIncrementAtomic(&gScanoutLive);
 		}
@@ -1283,7 +1340,7 @@ MiniIOSurfaceExtra(uint64_t * snapshots, uint64_t * held, uint64_t * kept)
 		k += gSurfaceKept[i].memory != NULL ? gSurfaceKept[i].memory->getCapacity() : 0;
 	}
 	for (unsigned i = 0; i < SCANOUT_SURFACES; i++) {
-		k += gScanoutPool[i].memory != NULL ? gScanoutPool[i].memory->getCapacity() : 0;
+		k += gScanoutPool[i].memory != NULL ? gScanoutPool[i].memory->getLength() : 0;
 	}
 	*kept = k;
 }
@@ -1851,7 +1908,8 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface)
 		fRefs = refs;
 		fRefCapacity = capacity;
 	}
-	map = surface->memory->createMappingInTask(fTask, 0, kIOMapAnywhere);
+	map = surface->memory->createMappingInTask(fTask, 0,
+	    kIOMapAnywhere | (surface->lowdmaPool ? kIOMapCopybackCache : 0));
 	if (map == NULL) {
 		IOLog("MiniIOSurface: cannot map surface %u (%u bytes) into the client\n", surface->sid, surface->info.allocSize);
 		return NULL;

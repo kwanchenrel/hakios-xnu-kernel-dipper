@@ -112,8 +112,9 @@ class MiniIOSurface : public OSObject
 public:
 	uint32_t                        sid;
 	uint32_t                        holders;        /* clients, send rights, kernel users */
-	IOBufferMemoryDescriptor *      memory;         /* one page of shared state, then the pixels */
+	IOMemoryDescriptor *            memory;         /* one page of shared state, then the pixels */
 	uint8_t *                       kbase;          /* the same, in the kernel */
+	bool                            lowdmaPool;     /* true when memory is a lowdma scan-out pool piece */
 	/*
 	 * ... unless the surface was made around memory its maker has already (IOSurfaceAddress):
 	 * then the pixels are that memory, held in place and seen from the kernel as well, and

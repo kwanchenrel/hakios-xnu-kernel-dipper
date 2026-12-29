@@ -1976,6 +1976,14 @@ take_down(void)
 	lck_mtx_unlock(&sound_lock);
 }
 
+static char sound_diag_str[160] = "not-started";
+
+void
+hakios_sound_diag_snapshot(char *buf, size_t size)
+{
+	snprintf(buf, size, "level=%u tas=%u stage=%s", level, tas2557 ? 1u : 0u, sound_diag_str);
+}
+
 static void
 sound_thread(__unused void *parameter, __unused wait_result_t result)
 {
@@ -1983,6 +1991,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	uint64_t acf_size = 0;
 	bool ok = false;
 
+	snprintf(sound_diag_str, sizeof(sound_diag_str), "started");
 	lck_mtx_lock(&sound_lock);
 	if (taken_down) {
 		lck_mtx_unlock(&sound_lock);
@@ -1998,6 +2007,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	if (level >= 3) {
 		acf = hakios_adsp_fw_file(tas2557 ? "tas2557_uCDSP_goer.bin" : mi2s ? "tfa9874.seq" : "aw882xx_acf.bin", &acf_size);
 		if (acf == NULL && tas2557) {
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:no-tas-fw");
 			say("sound: no tas2557_uCDSP_goer.bin in fw/ or /fw: speaker not started\n");
 			goto out;
 		}
@@ -2017,6 +2027,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		ok = shared_get(0);
 		lck_mtx_unlock(&hakios_smmu_lock);
 		if (!ok) {
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-shared_get");
 			goto out;
 		}
 		ok = false;
@@ -2025,6 +2036,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	announce("the TDM pins (the board's speaker { } sound-pins) to the interface, as Android's active state has them");
 	pins_on();
 	if (!afe_on()) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:afe_on");
 		goto out;
 	}
 	sleep_ms(20);
@@ -2039,6 +2051,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		goto out;
 	}
 	if (!stream_on()) {
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:stream_on");
 		goto out;
 	}
 	if (level == 2 && tfadsp.wanted != 0) {
@@ -2049,6 +2062,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 
 		announce("the amplifiers, set up from Android's Music profile, powered down until Darwin plays");
 		if (!hakios_speaker_prepare(acf, acf_size)) {
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:speaker_prepare");
 			goto out;
 		}
 		hakios_adsp_fw_free(acf, acf_size);
@@ -2061,11 +2075,13 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		feeder_runs = true;
 		if (kernel_thread_start(feeder_thread, NULL, &feeder) != KERN_SUCCESS) {
 			feeder_runs = false;
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:feeder_thread");
 			say("sound: no thread for the feeder\n");
 			goto out;
 		}
 		thread_deallocate(feeder);
 		watcher_runs = true;
+		snprintf(sound_diag_str, sizeof(sound_diag_str), "running:sink-attached");
 		hakios_audio_set_sink("the speakers (the audio DSP, board/sound.c)", darwin_sink);
 		say("sound: WHAT DARWIN PLAYS GOES TO THE SPEAKERS from here on, %u.%03u dB under Android's level, until the run ends\n",
 		    below / 8, below % 8 * 125);

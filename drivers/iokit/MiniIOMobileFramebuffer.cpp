@@ -3620,7 +3620,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		fStatSince = began;
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - fStatSince, &nanos);
-	if (nanos >= 5 * NSEC_PER_SEC) {
+	if (nanos >= 5 * NSEC_PER_SEC && fStatFrames != 0) {
 		uint64_t drawing, waiting, beat;
 		unsigned different;
 

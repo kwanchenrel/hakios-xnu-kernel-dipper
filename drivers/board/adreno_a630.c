@@ -3913,6 +3913,20 @@ start_by_itself(void)
 #define GPU_DVFS_HOLD_MS        1500
 #define GPU_DVFS_BUSY           3               /* submissions in 100 ms above which it is an animation */
 static volatile uint64_t gpu_boost_until;
+static volatile uint32_t gpu_thermal_cap = A630_SPEEDS;
+
+static uint32_t
+a630_fast_level(void)
+{
+	uint32_t fast = 0;
+
+	for (uint32_t i = 1; i < A630_SPEEDS; i++) {
+		if (a630_speeds[i].khz == core_khz) {
+			fast = i;
+		}
+	}
+	return fast;
+}
 
 void
 a630_gpu_boost(void)
@@ -3983,6 +3997,13 @@ gpu_dvfs_thread(__unused void *parameter, __unused wait_result_t result)
 			want = fast;
 		} else {
 			want = now - quiet_since >= hold ? GPU_DVFS_SLOW : at;
+		}
+		{
+			uint32_t cap = __atomic_load_n(&gpu_thermal_cap, __ATOMIC_RELAXED);
+
+			if (cap >= GPU_DVFS_SLOW && cap < want) {
+				want = cap;
+			}
 		}
 		if (want != at && gpu_kept) {
 			if (a630_dcvs(want)) {
@@ -4191,21 +4212,43 @@ a630_gpu_recover(void)
 }
 
 bool
-a630_gpu_cap_range(__unused uint32_t *lowest, __unused uint32_t *top)
+a630_gpu_cap_range(uint32_t *lowest, uint32_t *top)
 {
-	return false;
+	uint32_t fast = a630_fast_level();
+
+	if (!gpu_kept || fast <= GPU_DVFS_SLOW) {
+		return false;
+	}
+	*lowest = GPU_DVFS_SLOW;
+	*top = fast;
+	return true;
 }
 
 uint32_t
 a630_gpu_cap_mhz(void)
 {
-	return 0;
+	uint32_t fast = a630_fast_level();
+	uint32_t cap = __atomic_load_n(&gpu_thermal_cap, __ATOMIC_RELAXED);
+	uint32_t eff = (cap >= GPU_DVFS_SLOW && cap < fast) ? cap : fast;
+
+	return eff < A630_SPEEDS ? a630_speeds[eff].khz / 1000 : 0;
 }
 
 bool
-a630_gpu_set_cap(__unused uint32_t max_level)
+a630_gpu_set_cap(uint32_t max_level)
 {
-	return false;
+	uint32_t fast = a630_fast_level();
+
+	if (!gpu_kept || fast <= GPU_DVFS_SLOW) {
+		return false;
+	}
+	if (max_level < GPU_DVFS_SLOW) {
+		max_level = GPU_DVFS_SLOW;
+	} else if (max_level > fast) {
+		max_level = fast;
+	}
+	__atomic_store_n(&gpu_thermal_cap, max_level, __ATOMIC_RELAXED);
+	return true;
 }
 
 uint32_t

@@ -5454,6 +5454,16 @@ link_kick(void)
  */
 #define ADSP_IRQ_GLINK_SPI 170
 #define ADSP_IRQ_SMP2P_SPI 172
+static inline uint32_t
+adsp_glink_spi(void)
+{
+	return sdm845 ? 156u : ADSP_IRQ_GLINK_SPI;
+}
+static inline uint32_t
+adsp_smp2p_spi(void)
+{
+	return sdm845 ? 158u : ADSP_IRQ_SMP2P_SPI;
+}
 extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
 static uint32_t link_irq_on = 1;
 static uint32_t link_poll;      /* adsp_poll=1: the old busy way, a look every 1 ms while traffic flows */
@@ -5473,7 +5483,7 @@ static void
 link_irq_handler(__unused void *context, uint32_t intid)
 {
 	os_atomic_inc(&link_irq_taken, relaxed);
-	if (intid == ADSP_IRQ_GLINK_SPI + 32) {
+	if (intid == adsp_glink_spi() + 32) {
 		os_atomic_inc(&link_irq_glink, relaxed);
 	} else {
 		os_atomic_inc(&link_irq_smp2p, relaxed);
@@ -5485,16 +5495,18 @@ link_irq_handler(__unused void *context, uint32_t intid)
 static void
 link_irq_start(void)
 {
+	uint32_t gspi = adsp_glink_spi(), sspi = adsp_smp2p_spi();
+
 	PE_parse_boot_argn("adsp_irq", &link_irq_on, sizeof(link_irq_on));
 	PE_parse_boot_argn("adsp_poll", &link_poll, sizeof(link_poll));
 	if (link_irq_on == 0 || link_idle_on == 0 || link_irq_attached) {
 		return;
 	}
-	kern_return_t a = gic_v3_spi_attach(ADSP_IRQ_GLINK_SPI + 32, true, link_irq_handler, NULL);
-	kern_return_t b = gic_v3_spi_attach(ADSP_IRQ_SMP2P_SPI + 32, true, link_irq_handler, NULL);
+	kern_return_t a = gic_v3_spi_attach(gspi + 32, true, link_irq_handler, NULL);
+	kern_return_t b = gic_v3_spi_attach(sspi + 32, true, link_irq_handler, NULL);
 	link_irq_attached = a == KERN_SUCCESS || b == KERN_SUCCESS;
 	printf("adsp: link irq: GLINK SPI %u %s, SMP2P SPI %u %s: the link thread waits on them (backstop 100 ms once one has fired; busy: %s)\n",
-	    ADSP_IRQ_GLINK_SPI, a == KERN_SUCCESS ? "attached" : "NOT attached", ADSP_IRQ_SMP2P_SPI, b == KERN_SUCCESS ? "attached" : "NOT attached", link_poll ? "polls every 1 ms (adsp_poll=1)" : "blocks on the doorbell, 10 ms backstop");
+	    gspi, a == KERN_SUCCESS ? "attached" : "NOT attached", sspi, b == KERN_SUCCESS ? "attached" : "NOT attached", link_poll ? "polls every 1 ms (adsp_poll=1)" : "blocks on the doorbell, 10 ms backstop");
 }
 
 static void
