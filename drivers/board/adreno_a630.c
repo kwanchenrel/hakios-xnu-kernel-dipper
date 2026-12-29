@@ -3911,7 +3911,7 @@ start_by_itself(void)
 #define GPU_DVFS_EVERY_MS       25
 #define GPU_DVFS_SLOW           1               /* 257 MHz */
 #define GPU_DVFS_HOLD_MS        1000
-#define GPU_DVFS_BUSY           6               /* submissions in 100 ms above which it is an animation */
+#define GPU_DVFS_BUSY           4               /* submissions in 100 ms above which it is an animation */
 static volatile uint64_t gpu_boost_until;
 static volatile bool gpu_dvfs_slow_now;
 

@@ -641,8 +641,8 @@ fall_back(const char *why)
 
 /* ---- PMI8998 FG Gen3 (SDM845, read-only SPMI) ------------------------------------------------------------ */
 
-#define FG3_SOC_TYPE            0x10u           /* PMI8998 FG_BATT_SOC */
-#define FG3_INFO_TYPE           0x11u           /* PMI8998 FG_BATT_INFO */
+#define FG3_SOC_SUBTYPE         0x10u           /* PMI8998 FG_BATT_SOC (PERPH_SUBTYPE, reg 0x05) */
+#define FG3_INFO_SUBTYPE        0x11u           /* PMI8998 FG_BATT_INFO (PERPH_SUBTYPE, reg 0x05) */
 #define FG3_MONOTONIC_SOC       0x09u           /* 0..255 -> 0..100% */
 #define FG3_BATT_TEMP_LSB       0x50u           /* 10-bit * 0.25 K */
 #define FG3_VBATT_LSB           0xa0u           /* 16-bit LE * 122070 nV */
@@ -689,11 +689,15 @@ fg3_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 			if (fg3_chgr.ok && blk_read(&fg3_chgr, 0x06, &chg, 1) == NULL) {
 				uint8_t st = chg & 0x07u;
+				native_charger = (int)st;
 				if (external) {
 					status = (st == 5) ? 4 : (st >= 1 && st <= 4) ? 1 : 3;
 				}
 			} else if (external) {
+				native_charger = -1;
 				status = ua < -10000 ? 1 : 3;
+			} else {
+				native_charger = -1;
 			}
 			bzero(&state, sizeof(state));
 			state.size = sizeof(state);
@@ -767,13 +771,15 @@ hakios_battery_pmic_init(void)
 	}
 	qg.type = kind[0];
 	qg.subtype = kind[1];
-	if (kind[0] == FG3_SOC_TYPE) {
+	if (kind[1] == FG3_SOC_SUBTYPE) {
 		uint8_t ikind[2] = { 0, 0 };
 
 		fg3_soc = qg;
 		fg3_soc.ok = true;
 		if (!blk_find(&fg3_info, (uint16_t)(id + 1)) || blk_read(&fg3_info, REG_TYPE, ikind, 2) != NULL ||
-		    ikind[0] != FG3_INFO_TYPE) {
+		    ikind[1] != FG3_INFO_SUBTYPE) {
+			say("battery: pmic-fg3: FG_BATT_INFO at %#x type=%#x subtype=%#x (expect subtype %#x)\n",
+			    id + 1, ikind[0], ikind[1], FG3_INFO_SUBTYPE);
 			fall_back("PMI8998 FG_BATT_INFO block not found");
 			return;
 		}
@@ -789,8 +795,8 @@ hakios_battery_pmic_init(void)
 		fg3_mode = mode;
 		fg3_log_s = log_s;
 		native_state = mode == 1 ? 1 : 2;
-		say("battery: pmic-fg3: PMI8998 FG Gen3 at %#x/%#x (chgr=%d usbin=%d); polling every 5 s (mode=%u)\n",
-		    id, id + 1, fg3_chgr.ok, fg3_usbin.ok, mode);
+		say("battery: pmic-fg3: PMI8998 FG Gen3 at %#x/%#x (type %#x/%#x sub %#x/%#x, chgr=%d usbin=%d); polling every 5 s (mode=%u)\n",
+		    id, id + 1, kind[0], ikind[0], kind[1], ikind[1], fg3_chgr.ok, fg3_usbin.ok, mode);
 		if (kernel_thread_start(fg3_thread, NULL, &thread) == KERN_SUCCESS) {
 			thread_deallocate(thread);
 		}
