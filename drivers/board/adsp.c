@@ -1074,9 +1074,9 @@ step_survey(void)
 	    smem_item(479, &size) ? "there" : "NOT THERE", smem_item(480, &size) ? "there" : "not there (the DSP makes it)");
 	show_crash_reason();
 	need_bells();
-	if (sm7150) {
+	if (apcs_mode) {
 		printf("adsp: %u: no IPCC on this chip: the DSP is rung through APCS (%#x: bit %u for SMP2P, bit %u for GLINK, bit %u "
-		    "for the always-on processor)\n", step, (unsigned)apcs.phys + APCS_IPC, APCS_SMP2P_ADSP, APCS_GLINK_ADSP, APCS_AOP);
+		    "for the always-on processor)\n", step, (unsigned)apcs.phys + APCS_IPC, apcs_smp2p_bit, apcs_glink_bit, APCS_AOP);
 	} else {
 		printf("adsp: %u: the doorbells say %#x\n", step, rd(ipcc.base + IPCC_RECEIVED));
 	}
@@ -1377,7 +1377,7 @@ step_mailbox(void)
 	lck_mtx_lock(&hakios_aop_mailbox_lock);
 	open = mailbox_open();
 	lck_mtx_unlock(&hakios_aop_mailbox_lock);
-	if (!open && sm7150) {
+	if (!open && apcs_mode) {
 		/* (Linux's qcom_q6v5_pas goes on when it has no mailbox: the message only keeps the always-on processor's picture right) */
 		printf("adsp: %u: no mailbox to the always-on processor: the start goes on without telling it\n", step);
 		return true;
@@ -1561,7 +1561,7 @@ dsp_shutdown(const char *why)
 	printf("adsp: %u: THE AUDIO DSP IS SHUT DOWN\n", step);
 	fastrpc_release(false);         /* (FastRPC's memory, whose last call the DSP can no longer answer into) */
 	need_bells();
-	if (!sm7150) {
+	if (!apcs_mode) {
 		wr(ipcc.base + IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
 		wr(ipcc.base + IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_GLINK);   /* (both of the two step 7 listened for) */
 	}

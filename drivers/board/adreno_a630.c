@@ -3910,10 +3910,9 @@ start_by_itself(void)
  */
 #define GPU_DVFS_EVERY_MS       25
 #define GPU_DVFS_SLOW           1               /* 257 MHz */
-#define GPU_DVFS_HOLD_MS        1000
-#define GPU_DVFS_BUSY           4               /* submissions in 100 ms above which it is an animation */
+#define GPU_DVFS_HOLD_MS        1500
+#define GPU_DVFS_BUSY           3               /* submissions in 100 ms above which it is an animation */
 static volatile uint64_t gpu_boost_until;
-static volatile bool gpu_dvfs_slow_now;
 
 void
 a630_gpu_boost(void)
@@ -3921,11 +3920,7 @@ a630_gpu_boost(void)
 	uint64_t span;
 
 	nanoseconds_to_absolutetime(1500 * NSEC_PER_MSEC, &span);
-	gpu_boost_until = mach_absolute_time() + span;
-	if (gpu_dvfs_slow_now) {
-		gpu_dvfs_slow_now = false;
-		thread_wakeup((event_t)&gpu_boost_until);
-	}
+	__atomic_store_n(&gpu_boost_until, mach_absolute_time() + span, __ATOMIC_RELAXED);
 }
 
 /* The DCVS request without the log (step 17 says it aloud): true if the GMU acknowledged and returned 0. */
@@ -3983,7 +3978,7 @@ gpu_dvfs_thread(__unused void *parameter, __unused wait_result_t result)
 			time_slow += now - then;
 		}
 		then = now;
-		if (sum > GPU_DVFS_BUSY || now < gpu_boost_until) {
+		if (sum > GPU_DVFS_BUSY || now < __atomic_load_n(&gpu_boost_until, __ATOMIC_RELAXED)) {
 			quiet_since = now;
 			want = fast;
 		} else {
@@ -3997,7 +3992,6 @@ gpu_dvfs_thread(__unused void *parameter, __unused wait_result_t result)
 				failures++;
 			}
 		}
-		gpu_dvfs_slow_now = at != fast;
 		if (now - last_log >= ten) {
 			uint64_t f, sl;
 

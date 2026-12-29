@@ -18,6 +18,10 @@
 		byte-order = "msb-first";
 	};
 
+	thermal {
+		floor-mhz = <1000 1100>;
+	};
+
 	buttons {
 		pon = <0x008>;
 		pon-name = "the PM8998's power-on block";

@@ -130,6 +130,10 @@ domain_of(uint32_t phys_id)
 	return hakios_board_cpu_group_of((phys_id >> 8) & 0xff);
 }
 
+static vm_offset_t diag_base[CPUFREQ_GROUPS];
+static uint32_t diag_top[CPUFREQ_GROUPS], diag_top_khz[CPUFREQ_GROUPS];
+static uint32_t diag_l3_was, diag_l3_top, diag_l3_khz;
+
 static void
 raise_domain(uint32_t domain, uint32_t cores)
 {
@@ -148,6 +152,11 @@ raise_domain(uint32_t domain, uint32_t cores)
 		return;
 	}
 	top = table_top(base, &top_khz, counts);
+	if (domain < CPUFREQ_GROUPS) {
+		diag_base[domain] = base;
+		diag_top[domain] = top;
+		diag_top_khz[domain] = top_khz;
+	}
 	was = rd(base + layout->perf_state);
 	vote(base, domain, top);
 	sleep_ms(20);
@@ -171,6 +180,7 @@ raise_domain(uint32_t domain, uint32_t cores)
  */
 #define L3_EPSS                 0x18590000
 #define L3_OSM_SM7150           0x18321000
+#define L3_OSM_SDM845           0x17d41000
 #define L3_CHASE_BYTES          (2u << 20)
 #define L3_CHASE_STEPS          (1u << 20)
 
@@ -202,20 +212,20 @@ l3_raise(void)
 	char line[600];
 	int used = 0;
 
-	/* SM7150 (davinci): raised by default (l3=0 leaves it): the boot loader leaves row 7, 1190 MHz; at 1459 a load
-	 * through 2 MB took 89.8 ns against 97.1 (logs/135511-run.log) */
-	if (!PE_parse_boot_argn("l3", &enabled, sizeof(enabled)) && hakios_board()->cpufreq.block == HAKIOS_CPUFREQ_OSM &&
-	    hakios_board()->cpufreq.epss == L3_OSM_SM7150 + 0x2000) {
+	/* SM7150 (davinci) and SDM845 (dipper): raised by default (l3=0 leaves it): the boot loader leaves row 7, 1190 MHz */
+	const bool is_osm_l3 = hakios_board()->cpufreq.block == HAKIOS_CPUFREQ_OSM &&
+	    (hakios_board()->cpufreq.epss == L3_OSM_SM7150 + 0x2000 || hakios_board()->cpufreq.epss == L3_OSM_SDM845 + 0x2000);
+	if (!PE_parse_boot_argn("l3", &enabled, sizeof(enabled)) && is_osm_l3) {
 		enabled = 1;
 	}
 	PE_parse_boot_argn("l3_probe", &probe, sizeof(probe));
 	if (enabled == 0 && probe == 0) {
 		return;
 	}
-	if (hakios_board()->cpufreq.block == HAKIOS_CPUFREQ_OSM && hakios_board()->cpufreq.epss == L3_OSM_SM7150 + 0x2000) {
-		/* SM7150 (davinci): the L3's own OSM block 0x2000 before the cores' (Linux osm-l3.c: the table at 0x110, 32 a row, the row wanted at 0x920) */
+	if (is_osm_l3) {
+		/* SM7150/SDM845: the L3's own OSM block 0x2000 before the cores' (Linux osm-l3.c: table at 0x110, 32 a row, row wanted at 0x920) */
 		l3 = &cpufreq_hw_layouts[HAKIOS_CPUFREQ_OSM];
-		l3_pa = L3_OSM_SM7150;
+		l3_pa = hakios_board()->cpufreq.epss - 0x2000;
 	} else if (hakios_board()->cpufreq.epss != L3_EPSS + 0x1000) {
 		tell("l3: not this SoC's layout (the cores' EPSS at %#x): left alone\n", hakios_board()->cpufreq.epss);
 		return;
@@ -268,6 +278,9 @@ l3_raise(void)
 	if (enabled != 0) {
 		*(volatile uint32_t *)(base + l3->perf_state) = top;
 		delay_for_interval(20, NSEC_PER_MSEC);
+		diag_l3_was = was;
+		diag_l3_top = top;
+		diag_l3_khz = top_khz;
 		tell("l3: row %u -> %u of its frequency table, %u MHz\n", was, top, top_khz / 1000);
 	}
 	if (buffer != 0) {
@@ -604,6 +617,43 @@ static uint32_t gov_hint_pct = GOV_HINT_PCT;    /* boot-arg and sysctl kern.haki
 SYSCTL_DECL(_kern_hakios);
 SYSCTL_UINT(_kern_hakios, OID_AUTO, gov_hint_pct, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_hint_pct, 0,
     "the governed groups' floor while the interface moves, in % of their top speed (gov_thermal=1)");
+
+static int
+hakios_cpufreq_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	char buf[256];
+	size_t used = 0;
+
+	buf[0] = '\0';
+	for (uint32_t d = 0; d < CPUFREQ_GROUPS && layout != NULL; d++) {
+		if (diag_base[d] == 0) {
+			continue;
+		}
+		uint32_t en = rd(diag_base[d] + layout->enable);
+		uint32_t ctrl = layout->core_ctrl ? rd(diag_base[d] + layout->core_ctrl) : 0;
+		uint32_t ps = rd(diag_base[d] + layout->perf_state);
+		uint32_t lim = (rd(diag_base[d] + layout->limit) & layout->limit_mask) * CPUFREQ_HW_XO_KHZ / 1000;
+		int n = snprintf(buf + used, sizeof(buf) - used,
+		    "g%u:en=%#x,ctrl=%#x,ps=%u,lim=%uM,top=%u/%uM,gov=%u/%u ",
+		    d, en, ctrl, ps, lim, diag_top[d], diag_top_khz[d] / 1000, gov[d].row,
+		    gov[d].cap == UINT32_MAX ? 999u : gov[d].cap);
+		if (n > 0 && (size_t)n < sizeof(buf) - used) {
+			used += (size_t)n;
+		}
+	}
+	if (diag_l3_khz != 0 && used < sizeof(buf) - 1) {
+		int n = snprintf(buf + used, sizeof(buf) - used, "l3:%u->%u/%uM",
+		    diag_l3_was, diag_l3_top, diag_l3_khz / 1000);
+		if (n > 0 && (size_t)n < sizeof(buf) - used) {
+			used += (size_t)n;
+		}
+	}
+	return SYSCTL_OUT(req, buf, used + 1);
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, cpufreq, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, hakios_cpufreq_sysctl, "A", "live cpufreq OSM/EPSS and L3 state");
 static volatile uint64_t gov_hint_at;           /* mach_absolute_time() of the last hint */
 static uint64_t gov_hint_span;                  /* GOV_HINT_MS in absolute time */
 static uint64_t gov_hints;                      /* hints since the last "tl: gov_thermal" line */
