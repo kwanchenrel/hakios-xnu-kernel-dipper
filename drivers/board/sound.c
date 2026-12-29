@@ -677,7 +677,18 @@ space_find(void)
 				say("sound: ... and does not let it through untranslated: it is somebody's, and is left alone\n");
 				return false;
 			}
-		} else if (space.match == ~0u) {
+		}
+	}
+	/* Allocate free SMRs from the top down to avoid colliding with low SMRs claimed by WLAN/MPSS (sm7150_mpss.c). */
+	for (uint32_t n = matches; n-- > 0;) {
+		if (SMMU_SMR(n) >= 0xc00) {
+			continue;
+		}
+		uint32_t smr = rd(apps_smmu.base + SMMU_SMR(n)), s2cr = rd(apps_smmu.base + SMMU_S2CR(n));
+		if (smr >> 31) {
+			continue;
+		}
+		if (space.match == ~0u) {
 			space.match = n;
 			space.old_smr = smr;
 			space.old_s2cr = s2cr;
@@ -698,7 +709,7 @@ space_find(void)
 	}
 	apps_smmu_second.phys = apps_smmu.phys + space.page;
 	bool ctx_ok = false;
-	for (uint32_t c = 0; c < contexts; c++) {
+	for (uint32_t c = contexts; c-- > 0;) {
 		if (used[c]) {
 			continue;
 		}

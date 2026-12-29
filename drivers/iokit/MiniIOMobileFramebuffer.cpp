@@ -463,7 +463,9 @@ static bool gVideoAsked;                /* hakios_display_video_open() has been 
 static bool gVideoOpened;
 static uint32_t gScanoutLayer;          /* the layer of the surface on the panel (0, or the one on top of a video) */
 static IOBufferMemoryDescriptor * gVideoMemory[FB_VIDEO_RING];
+static uint8_t * gVideoVirt[FB_VIDEO_RING];
 static uint32_t gVideoAddress[FB_VIDEO_RING];
+extern "C" uint64_t hakios_lowdma_take(size_t bytes, uint8_t ** virt);
 static uint32_t gVideoNext;             /* the slot the next video frame is copied into; advanced only by frames shown with a video */
 static bool gVideoFailed;
 static uint32_t gVideoLayer, gVideoKept; /* the swap layer the video on the pipe came from; swaps that left it there */
@@ -2539,7 +2541,7 @@ videoMake(void)
 {
 	const uint32_t bytes = fb_video_layout_of(FB_VIDEO_MAX_W, FB_VIDEO_MAX_H).bytes;
 
-	if (gVideoMemory[0] != NULL) {
+	if (gVideoVirt[0] != NULL) {
 		return true;
 	}
 	if (gVideoFailed) {
@@ -2551,18 +2553,30 @@ videoMake(void)
 		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, bytes, 0xfffff000ULL);
 		IOByteCount length = 0;
 		addr64_t phys = memory != NULL ? memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone) : 0;
+		uint8_t * virt = NULL;
 
-		if (memory == NULL || phys == 0 || length < bytes || phys + bytes > (1ULL << 32) || !hakios_display_scanout_reaches(phys, bytes)) {
+		if (memory != NULL && phys != 0 && length >= bytes && phys + bytes <= (1ULL << 32) &&
+		    hakios_display_scanout_reaches(phys, bytes)) {
+			virt = (uint8_t *) memory->getBytesNoCopy();
+			bzero(virt, bytes);
+			gVideoMemory[i] = memory;
+			gVideoVirt[i] = virt;
+			gVideoAddress[i] = (uint32_t) phys;
+			continue;
+		}
+		OSSafeReleaseNULL(memory);
+		phys = hakios_lowdma_take(bytes, &virt);
+		if (phys == 0 || virt == NULL || phys + bytes > (1ULL << 32) || !hakios_display_scanout_reaches(phys, bytes)) {
 			IOLog("MiniIOMobileFramebuffer: fb_video_pipe: video slot %u of %u bytes: %s\n", i, bytes,
-			    memory == NULL ? "no contiguous memory below 4 GB" : phys == 0 ? "no address" : "not mapped to itself by the display's SMMU context");
-			OSSafeReleaseNULL(memory);
+			    phys == 0 ? "no contiguous memory below 4 GB" : "not mapped to itself by the display's SMMU context");
 			for (unsigned j = 0; j < i; j++) {
 				OSSafeReleaseNULL(gVideoMemory[j]);
+				gVideoVirt[j] = NULL;
 			}
 			return false;
 		}
-		bzero(memory->getBytesNoCopy(), bytes);
-		gVideoMemory[i] = memory;
+		bzero(virt, bytes);
+		gVideoVirt[i] = virt;
 		gVideoAddress[i] = (uint32_t) phys;
 	}
 	gVideoFailed = false;
@@ -3013,7 +3027,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 
 	if (gVideoPipe != 0 && settled) {
 		if (video) {
-			videoCopy(pick.video, &pick.clip, (uint8_t *) gVideoMemory[slot]->getBytesNoCopy());
+			videoCopy(pick.video, &pick.clip, gVideoVirt[slot]);
 			pick.plan.luma = gVideoAddress[slot];
 			pick.plan.chroma = gVideoAddress[slot] + fb_video_layout_of(pick.clip.src_w, pick.clip.src_h).uv_offset;
 			staged = hakios_display_video_stage(&pick.plan);
