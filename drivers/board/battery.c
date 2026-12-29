@@ -95,6 +95,22 @@ hakios_dmesg_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unu
 
 SYSCTL_PROC(_kern_hakios, OID_AUTO, dmesg, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
     NULL, 0, hakios_dmesg_sysctl, "-", "kernel message buffer (unwrapped ring)");
+
+extern void hakios_fb_diag_snapshot(char *buf, size_t size);
+
+static int
+hakios_fb_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	char buf[256];
+
+	buf[0] = '\0';
+	hakios_fb_diag_snapshot(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, fb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, hakios_fb_sysctl, "A", "live framebuffer scanout and TE diagnostics");
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_soc, CTLFLAG_RD | CTLFLAG_LOCKED,
     &battery_soc_percent, 0, "battery state of charge, 0..100 percent, or -1 if unknown");
 SYSCTL_INT(_kern_hakios, OID_AUTO, battery_voltage_mv, CTLFLAG_RD | CTLFLAG_LOCKED,

@@ -704,7 +704,7 @@ hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 	}
 	if (tas_board()) {
 		if (tlmm == 0) {
-			tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
+			tlmm = ml_io_map(TLMM_PHYS + 0x00100000UL, 0x100000UL);
 		}
 		return tas2557_prepare(acf, size);
 	}
@@ -1060,7 +1060,9 @@ hakios_speaker_stop(void)
 		return;
 	}
 	if (tas_board()) {
-		tas2557_stop();
+		if (tlmm != 0) {
+			tas2557_stop();
+		}
 		return;
 	}
 	if (broken) {
@@ -1104,7 +1106,9 @@ hakios_speaker_quiesce(void)
 		return;
 	}
 	if (tas_board()) {
-		tas2557_stop();
+		if (tlmm != 0) {
+			tas2557_stop();
+		}
 		return;
 	}
 	bool any = false, interrupted;

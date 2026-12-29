@@ -4481,3 +4481,19 @@ MiniIOMobileFramebufferStart(IOService * provider)
 	}
 	fb->release();
 }
+
+extern "C" void
+hakios_fb_diag_snapshot(char * buf, size_t size)
+{
+	uint64_t irqs = 0, spur = 0;
+	uint32_t st = 0, en = 0, line = 0, tear = 0;
+
+	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
+	snprintf(buf, size,
+	    "scanout=%u ready=%u gaveup=%u ring=%u/%u fails=%u drop=%llu def=%u to=%llu te_on=%u te_irq=%llu te_spur=%llu line=%u",
+	    gScanout, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
+	    gScanoutRingOn ? 1u : 0u, gScanoutRingFailed ? 1u : 0u,
+	    gScanoutFails, (unsigned long long)gScanoutDropped, gScanoutDeferred,
+	    (unsigned long long)gScanoutTimedOut, gTeVsync,
+	    (unsigned long long)irqs, (unsigned long long)spur, line);
+}

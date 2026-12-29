@@ -311,7 +311,9 @@ tas2557_stop(void)
 		(void)tas_w1(0, 1, 0x4d, 0);
 		tas_st.powered = false;
 	}
-	wr(GPIO_IO(TAS2557_RESET_GPIO), 0);
+	if (tas_st.prepared && tlmm != 0) {
+		wr(GPIO_IO(TAS2557_RESET_GPIO), 0);
+	}
 	tas_st.prepared = false;
 }
 

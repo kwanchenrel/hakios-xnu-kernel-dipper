@@ -2174,8 +2174,13 @@ hakios_sound_dsp_up(void)
 		level = 0;
 		return;
 	}
-	tlmm.phys = hakios_board()->pins.tlmm;
-	tlmm.size = hakios_tlmm_span(hakios_board());
+	if (tas2557) {
+		tlmm.phys = hakios_board()->pins.tlmm + 0x00500000u;
+		tlmm.size = 0x100000u;
+	} else {
+		tlmm.phys = hakios_board()->pins.tlmm;
+		tlmm.size = hakios_tlmm_span(hakios_board());
+	}
 	apps_smmu.phys = hakios_board()->smmu.apps;
 	if (level > 4) {
 		level = 4;
