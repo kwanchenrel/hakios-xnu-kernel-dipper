@@ -1724,9 +1724,7 @@ save_wlan_known(void)
 	    b[0] != 1 || b[1] < 1 || b[1] > 32) {
 		return;
 	}
-	if (mkdir("/private/var/hakios", 0700) != 0 && errno != EEXIST) {
-		return;
-	}
+	(void)mkdir("/private/var/hakios", 0700);
 	unlink("/private/var/hakios/wlan-known.tmp");
 	fd = open("/private/var/hakios/wlan-known.tmp", O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (fd < 0) {
