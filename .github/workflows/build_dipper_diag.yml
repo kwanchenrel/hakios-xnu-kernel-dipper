@@ -41,6 +41,7 @@ jobs:
           chmod +x kernel/host/xnu-clang kernel/host/llvm/ld
           ln -sfn "$PWD/kernel/host/xnu-clang" ../xnu-12377-hakios-deps/host/bin/xnu-clang
           ln -sfn "$PWD/kernel/host/llvm/ld" ../xnu-12377-hakios-deps/host/bin/ld64
+          ln -sfn "$PWD/kernel/deps/hostinc" ../xnu-12377-hakios-deps/hostinc
           echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
 
       - name: Build hakios_diag, init, and var_store (arm64)
