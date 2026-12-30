@@ -481,7 +481,7 @@ gpuRefusalSaid(void)
 	return OSIncrementAtomic((volatile SInt32 *) &said) < 64;
 }
 #define GPU_SUBMIT_BOS          8192
-#define GPU_SHOWN_WAIT_MS       30              /* a submission waits for the display's copy of its surface this long at most */
+#define GPU_SHOWN_WAIT_MS       60              /* a submission waits for the display's copy of its surface this long at most */
 #define GPU_SUBMIT_BO_TRACK     0x8000u         /* a submission's buffer flag (Turnip's darwin transport): named for the surface's
                                                  * "drawn" mark only, not to be pushed out of the cache here (the plugin does) */
 #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */

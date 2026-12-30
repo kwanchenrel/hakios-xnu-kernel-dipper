@@ -187,6 +187,8 @@ static TUNABLE(uint32_t, gHoldBlack, "fb_hold_black", 0);
 static uint64_t gLastVideoAt, gHoldBlackLogAt;
 static uint32_t gHoldBlackStreak;
 static uint32_t gBzeroCount, gHoldBlackSuppressed, gBlackFlushed;
+static uint32_t gComposeFlipOk, gComposeFlipTimeout, gComposeFlipSkip, gComposeFlipSkipLogged;
+static int32_t gScanoutRingShown = -1, gScanoutRingPending = -1;
 /*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
@@ -3294,23 +3296,42 @@ bool
 IOMobileFramebuffer::composeFlip(void)
 {
 	size_t bytes = (size_t) fPanelHeight * fRowBytes;
+	uint32_t dim = hakios_backlight_dim();
 
 	if (fBackBuffer == NULL || !fGraphics || !gScanoutReady || gScanoutGaveUp ||
-	    gScanoutLock == NULL || gScanoutRingMemory[0] == NULL || bytes > gScanoutRingBytes || hakios_backlight_dim() < 256) {
+	    gScanoutLock == NULL || gScanoutRingMemory[0] == NULL || bytes > gScanoutRingBytes || dim < 256) {
+		gComposeFlipSkip++;
+		if (gComposeFlipSkipLogged == 0) {
+			gComposeFlipSkipLogged = 1;
+			IOLog("MiniIOMobileFramebuffer: fb_compose_flip: skipped (back=%d gfx=%d ready=%d gaveup=%d ring=%d bytes=%zu/%u dim=%u)\n",
+			    fBackBuffer != NULL, fGraphics, gScanoutReady, gScanoutGaveUp,
+			    gScanoutRingMemory[0] != NULL, bytes, gScanoutRingBytes, dim);
+		}
 		return false;
 	}
 	IOLockLock(gScanoutLock);
 	gScanoutRestorePending = false;
 	/* Wait for the previous flip to latch before writing the next ring buffer. */
 	if (!hakios_display_scanout_settle()) {
+		gComposeFlipTimeout++;
+		gScanoutRingShown = -1;
+		gScanoutRingPending = -1;
 		hakios_display_scanout_restore();
 		gScanoutRingOn = false;
 		scanoutRelease();
 		IOLockUnlock(gScanoutLock);
 		return false;
 	}
+	if (gScanoutRingPending >= 0) {
+		gScanoutRingShown = gScanoutRingPending;
+		gScanoutRingPending = -1;
+	}
 	scanoutLetGo();
 	unsigned k = gScanoutRingNext;
+	for (unsigned tries = 0; tries < SCANOUT_RING &&
+	    ((int32_t) k == gScanoutRingShown || (int32_t) k == gScanoutRingPending); tries++) {
+		k = (k + 1) % SCANOUT_RING;
+	}
 	uint8_t * dst = (uint8_t *) gScanoutRingMemory[k]->getBytesNoCopy();
 	uint32_t phys = gScanoutRingAddress[k];
 	IOLockUnlock(gScanoutLock);
@@ -3320,6 +3341,9 @@ IOMobileFramebuffer::composeFlip(void)
 	IOLockLock(gScanoutLock);
 	gScanoutRestorePending = false;
 	if (!hakios_display_scanout_show(phys, fRowBytes, fPanelWidth, fPanelHeight, gScanoutAsync == 0, NULL, 0)) {
+		gComposeFlipTimeout++;
+		gScanoutRingShown = -1;
+		gScanoutRingPending = -1;
 		hakios_display_scanout_restore();
 		hakios_display_scanout_rearm();
 		gScanoutRingOn = false;
@@ -3327,8 +3351,10 @@ IOMobileFramebuffer::composeFlip(void)
 		IOLockUnlock(gScanoutLock);
 		return false;
 	}
+	gScanoutRingPending = (int32_t) k;
 	gScanoutRingNext = (k + 1) % SCANOUT_RING;
 	gScanoutRingOn = true;
+	gComposeFlipOk++;
 	gScanoutFails = 0;
 	gScanoutKickAt = mach_absolute_time();
 	gScanoutLatchSeenAt = 0;
@@ -4801,7 +4827,7 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 
 	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
 	snprintf(buf, size,
-	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu bz=%u hb=%u bf=%u",
+	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu bz=%u hb=%u bf=%u cf=%u/%u/%u rb=%u",
 	    gScanout, gScanoutRing, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
 	    gDiagScTotal + gScanoutFrames, gDiagCpTotal + gScanoutCopied,
 	    gScanoutWhy[0], gScanoutWhy[1], gScanoutWhy[2], gScanoutWhy[3],
@@ -4811,5 +4837,6 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 	    gDiagLastHeld, gDiagLastStale, (unsigned long long)irqs,
 	    (unsigned long long)gDiagLastScUs, (unsigned long long)gDiagLastYuvUs,
 	    (unsigned long long)gDiagLastLayUs, (unsigned long long)gDiagLastCpUs,
-	    gBzeroCount, gHoldBlackSuppressed, gBlackFlushed);
+	    gBzeroCount, gHoldBlackSuppressed, gBlackFlushed,
+	    gComposeFlipOk, gComposeFlipTimeout, gComposeFlipSkip, gScanoutRingBytes);
 }
