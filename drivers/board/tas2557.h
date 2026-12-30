@@ -317,6 +317,7 @@ static bool
 tas2557_start(void)
 {
 	if (!tas_st.prepared) return false;
+	tas_st.book = tas_st.page = 256;
 	if (!tas_w1(0, 1, 0x4d, 0x15) || !tas_w1(0, 1, 0x3d, 1) || !tas_w1(0, 1, 0x3e, 1) ||
 	    !tas_w1(0, 0, 5, 0xa0) || !tas_w1(0, 0, 5, 0xa3) || !tas_w1(0, 0, 4, 0xf8)) {
 		return false;
@@ -347,6 +348,12 @@ tas2557_stop(void)
 		(void)tas_w1(0, 1, 0x4d, 0);
 		tas_st.powered = false;
 	}
+}
+
+static void
+tas2557_quiesce(void)
+{
+	tas2557_stop();
 	if (tas_st.prepared && tlmm != 0) {
 		wr(GPIO_IO(TAS2557_RESET_GPIO), 0);
 	}

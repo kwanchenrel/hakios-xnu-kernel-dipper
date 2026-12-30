@@ -1113,7 +1113,7 @@ hakios_speaker_quiesce(void)
 	}
 	if (tas_board()) {
 		if (tlmm != 0) {
-			tas2557_stop();
+			tas2557_quiesce();
 		}
 		return;
 	}
