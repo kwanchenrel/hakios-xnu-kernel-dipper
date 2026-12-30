@@ -480,6 +480,7 @@ static uint32_t gScanoutStride, gScanoutW, gScanoutH;   /* of the picture in the
 static uint32_t gScanoutFlipK = ~0u;                    /* the ring buffer copied and waiting to be flipped to */
 #define SCANOUT_RING 3
 static IOBufferMemoryDescriptor * gScanoutRingMemory[SCANOUT_RING];
+static uint8_t * gScanoutRingVirt[SCANOUT_RING];
 static uint32_t gScanoutRingAddress[SCANOUT_RING], gScanoutRingBytes, gScanoutRingNext;
 static bool gScanoutRingOn, gScanoutRingFailed;
 static bool scanoutRingMake(uint32_t bytes);
@@ -2628,10 +2629,10 @@ scanoutWhy(unsigned why, const char * what, uint32_t sid)
 static bool
 scanoutRingMake(uint32_t bytes)
 {
-	if (gScanoutRingMemory[0] != NULL && bytes <= gScanoutRingBytes) {
+	if (gScanoutRingVirt[0] != NULL && bytes <= gScanoutRingBytes) {
 		return true;
 	}
-	if (gScanoutRingFailed || gScanoutRingMemory[0] != NULL) {
+	if (gScanoutRingFailed || gScanoutRingVirt[0] != NULL) {
 		return false;
 	}
 	gScanoutRingFailed = true;
@@ -2640,18 +2641,30 @@ scanoutRingMake(uint32_t bytes)
 		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, bytes, 0xfffff000ULL);
 		IOByteCount length = 0;
 		addr64_t phys = memory != NULL ? memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone) : 0;
+		uint8_t * virt = NULL;
 
-		if (memory == NULL || phys == 0 || length < bytes || phys + bytes > (1ULL << 32) || !hakios_display_scanout_reaches(phys, bytes)) {
+		if (memory != NULL && phys != 0 && length >= bytes && phys + bytes <= (1ULL << 32) &&
+		    hakios_display_scanout_reaches(phys, bytes)) {
+			virt = (uint8_t *) memory->getBytesNoCopy();
+			bzero(virt, bytes);
+			gScanoutRingMemory[i] = memory;
+			gScanoutRingVirt[i] = virt;
+			gScanoutRingAddress[i] = (uint32_t) phys;
+			continue;
+		}
+		OSSafeReleaseNULL(memory);
+		phys = hakios_lowdma_take(bytes, &virt);
+		if (phys == 0 || virt == NULL || phys + bytes > (1ULL << 32) || !hakios_display_scanout_reaches(phys, bytes)) {
 			IOLog("MiniIOMobileFramebuffer: fb_scanout: ring buffer %u of %u bytes: %s\n", i, bytes,
-			    memory == NULL ? "no contiguous memory below 4 GB" : phys == 0 ? "no address" : "not mapped to itself by the display's SMMU context");
-			OSSafeReleaseNULL(memory);
+			    phys == 0 ? "no contiguous memory below 4 GB" : "not mapped to itself by the display's SMMU context");
 			for (unsigned j = 0; j < i; j++) {
 				OSSafeReleaseNULL(gScanoutRingMemory[j]);
+				gScanoutRingVirt[j] = NULL;
 			}
 			return false;
 		}
-		bzero(memory->getBytesNoCopy(), bytes);
-		gScanoutRingMemory[i] = memory;
+		bzero(virt, bytes);
+		gScanoutRingVirt[i] = virt;
 		gScanoutRingAddress[i] = (uint32_t) phys;
 	}
 	gScanoutRingBytes = bytes;
@@ -3015,7 +3028,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 	}
 	IOLockLock(gScanoutLock);
 	if (why != NULL) {
-		if (gComposeFlip != 0 && fBackBuffer != NULL && gScanoutRingMemory[0] != NULL &&
+		if (gComposeFlip != 0 && fBackBuffer != NULL && gScanoutRingVirt[0] != NULL &&
 		    (size_t) fPanelHeight * fRowBytes <= gScanoutRingBytes && hakios_backlight_dim() >= 256) {
 			/* show() will ringCopy(fBackBuffer) and flip vig0 directly without restoring to fBase */
 			gScanoutRestorePending = false;
@@ -3060,7 +3073,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 			return false;
 		}
 		/* the picture into buffer k (neither fetched nor flipping, see fb_scanout_ring), out of the cache for the display */
-		ringCopy((uint8_t *) gScanoutRingMemory[k]->getBytesNoCopy(), s->pixels(), bytes);
+		ringCopy(gScanoutRingVirt[k], s->pixels(), bytes);
 		began = mach_absolute_time() - began;
 		gScanoutCopyTime += began;
 		gScanoutCopyMax = began > gScanoutCopyMax ? began : gScanoutCopyMax;
@@ -3298,13 +3311,13 @@ IOMobileFramebuffer::composeFlip(void)
 	uint32_t dim = hakios_backlight_dim();
 
 	if (fBackBuffer == NULL || !fGraphics || !gScanoutReady || gScanoutGaveUp ||
-	    gScanoutLock == NULL || gScanoutRingMemory[0] == NULL || bytes > gScanoutRingBytes || dim < 256) {
+	    gScanoutLock == NULL || gScanoutRingVirt[0] == NULL || bytes > gScanoutRingBytes || dim < 256) {
 		gComposeFlipSkip++;
 		if (gComposeFlipSkipLogged == 0) {
 			gComposeFlipSkipLogged = 1;
 			IOLog("MiniIOMobileFramebuffer: fb_compose_flip: skipped (back=%d gfx=%d ready=%d gaveup=%d ring=%d bytes=%zu/%u dim=%u)\n",
 			    fBackBuffer != NULL, fGraphics, gScanoutReady, gScanoutGaveUp,
-			    gScanoutRingMemory[0] != NULL, bytes, gScanoutRingBytes, dim);
+			    gScanoutRingVirt[0] != NULL, bytes, gScanoutRingBytes, dim);
 		}
 		return false;
 	}
@@ -3321,7 +3334,7 @@ IOMobileFramebuffer::composeFlip(void)
 	}
 	scanoutLetGo();
 	unsigned k = gScanoutRingNext;
-	uint8_t * dst = (uint8_t *) gScanoutRingMemory[k]->getBytesNoCopy();
+	uint8_t * dst = gScanoutRingVirt[k];
 	uint32_t phys = gScanoutRingAddress[k];
 	IOLockUnlock(gScanoutLock);
 
@@ -3399,7 +3412,7 @@ IOMobileFramebuffer::scanoutFlip(void)
 	uint32_t k = gScanoutFlipK;
 
 	gScanoutFlipK = ~0u;
-	if (k >= SCANOUT_RING || gScanoutGaveUp || gScanoutRingMemory[k] == NULL) {
+	if (k >= SCANOUT_RING || gScanoutGaveUp || gScanoutRingVirt[k] == NULL) {
 		IOLockUnlock(gScanoutLock);
 		return;
 	}
