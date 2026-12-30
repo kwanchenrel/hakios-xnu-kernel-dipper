@@ -183,6 +183,10 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);   /* (default on since 2026-
  */
 static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
 static TUNABLE(uint32_t, gComposeFlip, "fb_compose_flip", 0);
+static TUNABLE(uint32_t, gHoldBlack, "fb_hold_black", 0);
+static uint64_t gLastVideoAt, gHoldBlackLogAt;
+static uint32_t gHoldBlackStreak;
+static uint32_t gBzeroCount, gHoldBlackSuppressed, gBlackFlushed;
 /*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
@@ -980,6 +984,7 @@ public:
 	static void helperMain(void * self, wait_result_t result);
 	void copyBackBuffer(void);
 	bool composeFlip(void);
+	void completeSwapWithoutFlip(const uint8_t * swap);
 	void redrawForLight(void);
 	static void lightChanged(void);
 	static void lightCall(thread_call_param_t self, thread_call_param_t unused);
@@ -3350,6 +3355,22 @@ IOMobileFramebuffer::composeFlip(void)
 	return true;
 }
 
+void
+IOMobileFramebuffer::completeSwapWithoutFlip(const uint8_t * swap)
+{
+	IOLockLock(fSwapLock);
+	if (fSwapDone < swapWord(swap, SWAP_ID)) {
+		fSwapDone = swapWord(swap, SWAP_ID);
+	}
+	fSwapFirst = (fSwapFirst + 1) % SWAP_QUEUE;
+	fSwapsWaiting--;
+	IOLockWakeup(fSwapLock, &fSwapsWaiting, true);
+	IOLockUnlock(fSwapLock);
+	gFramesAt = mach_absolute_time();
+	__atomic_fetch_add(&gFramesOut, 1, __ATOMIC_SEQ_CST);
+	fSwapsShown++;
+}
+
 /*
  * (fb_scanout_ring) the flip to the ring buffer the picture was copied into: after the flip before it has latched, and (fb_scanout_late) after the
  * swap has been completed, so that the window server's next frame is not made to wait for the next refresh (the latch) as well as for the GPU
@@ -3513,6 +3534,28 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			began = mach_absolute_time();
 		}
 	}
+	uint32_t swapLayers = 0;
+	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+		if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {
+			swapLayers |= 1u << layer;
+		}
+	}
+	if (swapLayers == 0) {
+		if (gHoldBlack != 0 && gLastVideoAt != 0 && began >= gLastVideoAt &&
+		    (began - gLastVideoAt) <= usToAbs(150000) && gHoldBlackStreak < 3) {
+			gHoldBlackStreak++;
+			gHoldBlackSuppressed++;
+			if (gHoldBlackLogAt == 0 || began - gHoldBlackLogAt >= usToAbs(1000000)) {
+				gHoldBlackLogAt = began;
+				IOLog("MiniIOMobileFramebuffer: fb_hold_black: suppressed empty swap #%u (streak %u, total %u, flushed %u)\n",
+				    fSwapsShown, gHoldBlackStreak, gHoldBlackSuppressed, gBlackFlushed);
+			}
+			completeSwapWithoutFlip(swap);
+			return;
+		}
+	} else {
+		gHoldBlackStreak = 0;
+	}
 	uint64_t ph0 = mach_absolute_time();
 	bool direct = gScanout != 0 && scanoutFrame(swap, surfaces);
 	gPhaseScTime += mach_absolute_time() - ph0;
@@ -3664,12 +3707,14 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			uint64_t phYuv = mach_absolute_time();
 			if (drawYUV(s, src, dst)) {
 				fOver = true;
+				gLastVideoAt = began;
 			}
 			gPhaseYuvTime += mach_absolute_time() - phYuv;
 		}
 		OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 		SCANOUT_WAKE();
 	}
+	bool didBzero = false;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 		int32_t src[4], dst[4];
@@ -3689,6 +3734,8 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		if (sid == 0) {
 			/* the bottom layer taken away: nothing is shown, the screen is black */
 			if (layer == 0 && (set & 1) && fGraphics && !fOver) {        /* (fb_yuv: not over the video drawn) */
+				gBzeroCount++;
+				didBzero = true;
 				/*
 				 * Plain aligned stores, not bzero: the panel's memory is device memory under the phone's
 				 * hypervisor, and bzero's DC ZVA and unaligned stores fault there ("Unaligned kernel data
@@ -3774,6 +3821,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			copyBackBuffer();
 		}
 		gPhaseCpTime += mach_absolute_time() - phCp;
+		if (didBzero) {
+			gBlackFlushed++;
+		}
 	}
 	if (gScanoutRestorePending) {
 		/* this frame is in the panel's memory now: the pipe may go back to it (see gScanoutRestoreLate) */
@@ -4751,7 +4801,7 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 
 	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
 	snprintf(buf, size,
-	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu",
+	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu bz=%u hb=%u bf=%u",
 	    gScanout, gScanoutRing, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
 	    gDiagScTotal + gScanoutFrames, gDiagCpTotal + gScanoutCopied,
 	    gScanoutWhy[0], gScanoutWhy[1], gScanoutWhy[2], gScanoutWhy[3],
@@ -4760,5 +4810,6 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 	    (unsigned long long)gDiagLastGpuUs, (unsigned long long)gDiagLastBeatUs,
 	    gDiagLastHeld, gDiagLastStale, (unsigned long long)irqs,
 	    (unsigned long long)gDiagLastScUs, (unsigned long long)gDiagLastYuvUs,
-	    (unsigned long long)gDiagLastLayUs, (unsigned long long)gDiagLastCpUs);
+	    (unsigned long long)gDiagLastLayUs, (unsigned long long)gDiagLastCpUs,
+	    gBzeroCount, gHoldBlackSuppressed, gBlackFlushed);
 }
