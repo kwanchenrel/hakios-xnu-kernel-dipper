@@ -3762,7 +3762,7 @@ gx_on(const char *when)
 		return true;
 	}
 	for (int i = 0; i < 5000; i++) {
-		spin_us(10);
+		sleep_us(10);
 		if ((rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0) == 0) {
 			printf("adreno: gpu: 3D core GX briefly off (%s, sub %u): sptprac %#x, back after %d us\n",
 			    when, gpu_fence, status, 10 * (i + 1));
