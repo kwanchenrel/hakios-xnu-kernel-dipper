@@ -1683,6 +1683,38 @@ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32
 			uint32_t row = (uint32_t) (at >> 8), weight = (uint32_t) (at & 255);
 			const uint32_t * upper = (const uint32_t *) (pixels + (size_t) (sy + row) * stride) + sx;
 
+			if (job->over && !fDiff && weight != 0 && row + 1 < (uint32_t) sh) {
+				const uint32_t * lower = (const uint32_t *) (pixels + (size_t) (sy + row + 1) * stride) + sx;
+				const uint32_t * __restrict column = fColumn + cx0;
+				const uint16_t * __restrict weights = fColumnWeight + cx0;
+				uint32_t * __restrict out = to + cx0;
+
+				for (uint32_t i = 0, n = (uint32_t) (cx1 - cx0); i < n; i++) {
+					uint32_t c = column[i], w = weights[i];
+					uint32_t u0 = upper[c], l0 = lower[c], value;
+
+					if (w == 0) {
+						if ((u0 | l0) == 0) {
+							continue;
+						}
+						value = u0 == l0 ? u0 : blend(u0, l0, weight);
+					} else {
+						uint32_t u1 = upper[c + 1], l1 = lower[c + 1];
+
+						if ((u0 | u1 | l0 | l1) == 0) {
+							continue;
+						}
+						uint32_t a = u0 == l0 ? u0 : blend(u0, l0, weight);
+						uint32_t b = u1 == l1 ? u1 : blend(u1, l1, weight);
+
+						value = a == b ? a : blend(a, b, w);
+					}
+					if (value != 0) {
+						out[i] = (value >> 24) == 255 ? value : over(value, out[i]);
+					}
+				}
+				continue;
+			}
 			if (weight == 0 || row + 1 >= (uint32_t) sh) {
 				from = upper;
 			} else {
@@ -1722,6 +1754,9 @@ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32
 
 			for (uint32_t i = 0, n = (uint32_t) (cx1 - cx0); i < n; i++) {
 				uint32_t c = column[i], w = weights[i], a = from[c];
+				if (job->over && (a | (w ? from[c + 1] : 0)) == 0) {
+					continue;
+				}
 				uint32_t value = w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w);
 
 				if (job->over) {

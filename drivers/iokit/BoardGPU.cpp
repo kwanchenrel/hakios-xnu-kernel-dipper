@@ -1764,6 +1764,10 @@ HakiosGPUUserClient::gemNew(struct msm_gem_new * request)
 			return kIOReturnSuccess;
 		}
 	}
+	if (gAllBufferBytes + (int64_t) size > (int64_t) (4ULL << 30)) {
+		IOLockUnlock(gGPULock);
+		return kIOReturnNoMemory;
+	}
 	IOLockUnlock(gGPULock);
 	/*
 	 * The memory is no task's (pageable, wired here by prepare(), mapped only into the client that asks for it), not

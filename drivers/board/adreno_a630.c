@@ -2932,6 +2932,34 @@ step_zap_load(void)
 
 /* ---- step 20: the 3D core's registers, its command processor started, its first command ------------------- */
 
+#define CP_PROTECT_CNTL         GPU_WORD(0x084f)
+#define CP_PROTECT(n)           GPU_WORD(0x0850 + (n))
+static const uint32_t a630_cp_protect[32] = {
+	0x13fc0000u, 0x00140501u, 0x0bd0050bu, 0x8000050eu,
+	0x80000510u, 0x80000534u, 0x82080800u, 0x802008a0u,
+	0x809008abu, 0x02b808deu, 0x81340900u, 0x89c8098du,
+	0x80040e00u, 0x80300e03u, 0x830c3c00u, 0x7ffc3cc4u,
+	0x873c8630u, 0x80008e00u, 0x80008e08u, 0x807c8e50u,
+	0x876c9624u, 0x80049e70u, 0x861c9e78u, 0x873ca630u,
+	0x8000ae02u, 0x8cbcae50u, 0x8000b604u, 0x8004be02u,
+	0xdf7cbe20u, 0xaffcf000u, 0x7ffcfc00u, 0x80011c00u,
+};
+
+static void
+core_protect(void)
+{
+	uint32_t protect = 1;
+
+	PE_parse_boot_argn("adreno_protect", &protect, sizeof(protect));
+	if (!protect) {
+		return;
+	}
+	put(&gpu, "cp_protect_cntl", CP_PROTECT_CNTL, 0x0bu);
+	for (unsigned i = 0; i < 32; i++) {
+		put(&gpu, "cp_protect", CP_PROTECT(i), a630_cp_protect[i]);
+	}
+}
+
 static bool
 step_core_start(void)
 {
@@ -2978,6 +3006,7 @@ step_core_start(void)
 	put(&gpu, "rbbm_interface_hang_int_cntl", RBBM_INTERFACE_HANG_INT_CNTL, 1u << 30 | 0x1fffff);
 	put(&gpu, "uche_client_pf", UCHE_CLIENT_PF, 1u << 7 | 1);
 	/* (no CP_CHICKEN_DBG, GBIF QoS, UCHE_CMDQ_CONFIG or CP_APRIV_CNTL: the a660 family's alone) */
+	core_protect();
 	put(&gpu, "rb_dbg_eco_cntl", RB_DBG_ECO_CNTL, 0x04100000);     /* Mesa's value for the A630 too */
 	/*
 	 * adreno_blind=1: the command processor is started with its microcode at an address where
@@ -3718,6 +3747,37 @@ a630_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 	gpu_timed_count = 0;
 }
 
+static bool gpu_gx_lost;
+
+static bool
+gx_on(const char *when)
+{
+	uint32_t status;
+
+	if (gpu_gx_lost) {
+		return false;
+	}
+	status = rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS);
+	if ((status & 0xc0) == 0) {
+		return true;
+	}
+	for (int i = 0; i < 5000; i++) {
+		spin_us(10);
+		if ((rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0xc0) == 0) {
+			printf("adreno: gpu: 3D core GX briefly off (%s, sub %u): sptprac %#x, back after %d us\n",
+			    when, gpu_fence, status, 10 * (i + 1));
+			return true;
+		}
+	}
+	gpu_gx_lost = true;
+	printf("adreno: gpu: 3D CORE LOST GX POWER/CLOCK (%s, sub %u, done %u): sptprac %#x gx_gdscr %#x rpmh %#x cx_busy %#x g2h %#x fence %#x fw %#x\n",
+	    when, gpu_fence, *(volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT), status,
+	    rd(gpucc.base + GPUCC_GX_GDSCR), rd(gmu.base + GMU_RPMH_POWER_STATE),
+	    rd(gmu.base + GMU_AO_GPU_CX_BUSY_STATUS), rd(gmu.base + GMU_GMU2HOST_INTR_INFO),
+	    rd(gmu.base + GMU_AHB_FENCE_STATUS), rd(gmu.base + GMU_CM3_FW_INIT_RESULT));
+	return false;
+}
+
 /*
  * Command buffers for the 3D core to run, in order: each an address and a count of words. As
  * Linux's a6xx_submit puts them in the ring. Returns the submission's number; 0: the ring is
@@ -3728,6 +3788,9 @@ a630_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count
 {
 	uint32_t wanted = 26 + 4 * count, room = 0;
 
+	if (!core_runs || !gx_on("submit")) {
+		return 0;
+	}
 	gpu_submits++;                          /* 6T: what gpu_dvfs goes by */
 
 	for (int i = 0; i < 20000; i++) {
@@ -3774,6 +3837,11 @@ void
 a630_gpu_report(const char *why)
 {
 	uint32_t context = smmu_context(&core_space);
+
+	if (!gx_on("report")) {
+		printf("adreno: gpu: %s: 3D core GX off, skipping register dump\n", why);
+		return;
+	}
 
 	printf("adreno: gpu: %s: submission %u is the last, the core has done %u; ring: read up to %u, written up to %u; status "
 	    "%#x, interrupts %#x; command processor: fault %#x, interrupts %#x, protection %#x\n", why, gpu_fence,
