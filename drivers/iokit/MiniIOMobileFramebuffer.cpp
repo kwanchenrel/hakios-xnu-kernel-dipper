@@ -182,6 +182,7 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);   /* (default on since 2026-
  * frames took over 16.7 ms, the copy's memory traffic beside the GPU's. Off by default.
  */
 static TUNABLE(uint32_t, gDoubleBuffer, "fb_double", 0);
+static TUNABLE(uint32_t, gComposeFlip, "fb_compose_flip", 0);
 /*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
@@ -476,6 +477,7 @@ static uint32_t gScanoutFlipK = ~0u;                    /* the ring buffer copie
 static IOBufferMemoryDescriptor * gScanoutRingMemory[SCANOUT_RING];
 static uint32_t gScanoutRingAddress[SCANOUT_RING], gScanoutRingBytes, gScanoutRingNext;
 static bool gScanoutRingOn, gScanoutRingFailed;
+static bool scanoutRingMake(uint32_t bytes);
 static uint64_t gScanoutCopyTime, gScanoutCopyMax;      /* stats (absolute time) */
 static MiniIOSurface * gScanoutHeld;            /* the surface the pipe fetches now (or the latest flip, not latched yet) */
 /*
@@ -977,6 +979,7 @@ public:
 	void drawShare(const struct RowJob * job, unsigned share, uint32_t * blendRow);
 	static void helperMain(void * self, wait_result_t result);
 	void copyBackBuffer(void);
+	bool composeFlip(void);
 	void redrawForLight(void);
 	static void lightChanged(void);
 	static void lightCall(thread_call_param_t self, thread_call_param_t unused);
@@ -1282,6 +1285,11 @@ IOMobileFramebuffer::start(IOService * provider)
 		}
 		if (gScanoutReady) {
 			MiniIOSurfaceScanoutSize(fWidth, fHeight);
+			if (gComposeFlip != 0) {
+				uint32_t panelBytes = fPanelHeight * fRowBytes;
+				uint32_t surfBytes = fHeight * ((fWidth * 4u + 127u) & ~127u);
+				scanoutRingMake(panelBytes > surfBytes ? panelBytes : surfBytes);
+			}
 			if (gVideoPipe != 0) {
 				videoMake();            /* (now: once iOS runs, no memory is left in pieces this large below 4 GB) */
 			}
@@ -2614,7 +2622,7 @@ scanoutWhy(unsigned why, const char * what, uint32_t sid)
 static bool
 scanoutRingMake(uint32_t bytes)
 {
-	if (gScanoutRingMemory[0] != NULL && gScanoutRingBytes == bytes) {
+	if (gScanoutRingMemory[0] != NULL && bytes <= gScanoutRingBytes) {
 		return true;
 	}
 	if (gScanoutRingFailed || gScanoutRingMemory[0] != NULL) {
@@ -3001,7 +3009,11 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 	}
 	IOLockLock(gScanoutLock);
 	if (why != NULL) {
-		if (gScanoutRestoreLate != 0 && gScanoutHeld != NULL && !gScanoutRingOn) {
+		if (gComposeFlip != 0 && fBackBuffer != NULL && gScanoutRingMemory[0] != NULL &&
+		    (size_t) fPanelHeight * fRowBytes <= gScanoutRingBytes && hakios_backlight_dim() >= 256) {
+			/* show() will ringCopy(fBackBuffer) and flip vig0 directly without restoring to fBase */
+			gScanoutRestorePending = false;
+		} else if (gScanoutRestoreLate != 0 && gScanoutHeld != NULL && !gScanoutRingOn) {
 			gScanoutRestorePending = true;          /* (done in show() once this frame is copied: scanoutRestoreLate) */
 			gScanoutRestoreWhy = why;
 		} else if (gScanoutHeld != NULL || gScanoutRingOn) {
@@ -3222,6 +3234,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		return false;
 	}
 	gScanoutFails = 0;
+	gScanoutRingOn = false;
 	if (video) {
 		gVideoShown++;
 		gVideoNext = (slot + 1) % FB_VIDEO_RING;
@@ -3269,6 +3282,71 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 	gScanoutHoldTime += mach_absolute_time() - holdBegan;
 	IOLockUnlock(gScanoutLock);
 	gScanoutFrames++;
+	return true;
+}
+
+bool
+IOMobileFramebuffer::composeFlip(void)
+{
+	size_t bytes = (size_t) fPanelHeight * fRowBytes;
+
+	if (fBackBuffer == NULL || !fGraphics || !gScanoutReady || gScanoutGaveUp ||
+	    gScanoutLock == NULL || gScanoutRingMemory[0] == NULL || bytes > gScanoutRingBytes || hakios_backlight_dim() < 256) {
+		return false;
+	}
+	IOLockLock(gScanoutLock);
+	gScanoutRestorePending = false;
+	/* Wait for the previous flip to latch before writing the next ring buffer. */
+	if (!hakios_display_scanout_settle()) {
+		hakios_display_scanout_restore();
+		gScanoutRingOn = false;
+		scanoutRelease();
+		IOLockUnlock(gScanoutLock);
+		return false;
+	}
+	scanoutLetGo();
+	unsigned k = gScanoutRingNext;
+	uint8_t * dst = (uint8_t *) gScanoutRingMemory[k]->getBytesNoCopy();
+	uint32_t phys = gScanoutRingAddress[k];
+	IOLockUnlock(gScanoutLock);
+
+	ringCopy(dst, fBackBuffer, bytes);
+
+	IOLockLock(gScanoutLock);
+	gScanoutRestorePending = false;
+	if (!hakios_display_scanout_show(phys, fRowBytes, fPanelWidth, fPanelHeight, gScanoutAsync == 0, NULL, 0)) {
+		hakios_display_scanout_restore();
+		hakios_display_scanout_rearm();
+		gScanoutRingOn = false;
+		scanoutRelease();
+		IOLockUnlock(gScanoutLock);
+		return false;
+	}
+	gScanoutRingNext = (k + 1) % SCANOUT_RING;
+	gScanoutRingOn = true;
+	gScanoutFails = 0;
+	gScanoutKickAt = mach_absolute_time();
+	gScanoutLatchSeenAt = 0;
+	if (gScanoutHeld != NULL) {
+		if (gScanoutPrev != NULL) {
+			MiniIOSurface * previous = gScanoutPrev;
+
+			gScanoutPrev = NULL;
+			MiniIOSurfaceKernelUse(previous, -1);
+			MiniIOSurfaceDrop(previous);
+			SCANOUT_WAKE();
+		}
+		gScanoutPrev = gScanoutHeld;
+		gScanoutHeld = NULL;
+	}
+	scanoutLetGo();
+	if (gScanoutPrev != NULL && gScanoutCall != NULL) {
+		AbsoluteTime deadline;
+
+		clock_interval_to_deadline(2, kMillisecondScale, &deadline);
+		thread_call_enter_delayed(gScanoutCall, deadline);
+	}
+	IOLockUnlock(gScanoutLock);
 	return true;
 }
 
@@ -3692,7 +3770,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	composed = mach_absolute_time();
 	if (!direct) {
 		uint64_t phCp = mach_absolute_time();
-		copyBackBuffer();
+		if (!(gComposeFlip != 0 && composeFlip())) {
+			copyBackBuffer();
+		}
 		gPhaseCpTime += mach_absolute_time() - phCp;
 	}
 	if (gScanoutRestorePending) {
