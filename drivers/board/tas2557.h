@@ -31,11 +31,16 @@ static struct tas2557_state tas_st = {
 };
 
 static const char *tas_fail_why = "none";
+static uint32_t tas_starts, tas_stops;
+static const char *tas_last_err = "ok";
+static char tas_diag_buf[64];
 
 static const char *
 tas2557_diag(void)
 {
-	return tas_fail_why;
+	snprintf(tas_diag_buf, sizeof(tas_diag_buf), "%s(st=%u,sp=%u,e=%s)",
+	    tas_fail_why, tas_starts, tas_stops, tas_last_err);
+	return tas_diag_buf;
 }
 
 static bool
@@ -316,17 +321,29 @@ tas2557_prepare(const uint8_t *raw, uint64_t size)
 static bool
 tas2557_start(void)
 {
-	if (!tas_st.prepared) return false;
+	if (!tas_st.prepared) {
+		tas_last_err = "unprep";
+		return false;
+	}
+	tas_starts++;
 	tas_st.book = tas_st.page = 256;
 	if (!tas_w1(0, 1, 0x4d, 0x15) || !tas_w1(0, 1, 0x3d, 1) || !tas_w1(0, 1, 0x3e, 1) ||
 	    !tas_w1(0, 0, 5, 0xa0) || !tas_w1(0, 0, 5, 0xa3) || !tas_w1(0, 0, 4, 0xf8)) {
+		tas_last_err = "i2c1";
 		return false;
 	}
 	sleep_ms(2);
-	if (!tas_w1(0, 0, 0x2c, 0x2b)) return false;
+	if (!tas_w1(0, 0, 0x2c, 0x2b)) {
+		tas_last_err = "i2c2c";
+		return false;
+	}
 	sleep_ms(35);
-	if (!tas_w1(0, 0, 7, 0x00) || !tas_w1(100, 0, 7, 0x00)) return false;
+	if (!tas_w1(0, 0, 7, 0x00) || !tas_w1(100, 0, 7, 0x00)) {
+		tas_last_err = "unmute";
+		return false;
+	}
 	tas_st.powered = true;
+	tas_last_err = "ok";
 	say("tas2557: powered on and unmuted\n");
 	return true;
 }
@@ -335,6 +352,7 @@ static void
 tas2557_stop(void)
 {
 	if (tas_st.powered) {
+		tas_stops++;
 		(void)tas_w1(100, 0, 7, 1);
 		sleep_ms(10);
 		(void)tas_w1(0, 0, 7, 3);

@@ -2014,7 +2014,8 @@ extern const char *hakios_speaker_diag(void);
 void
 hakios_sound_diag_snapshot(char *buf, size_t size)
 {
-	snprintf(buf, size, "level=%u tas=%u stage=%s", level, tas2557 ? 1u : 0u, sound_diag_str);
+	snprintf(buf, size, "level=%u tas=%u cut=%u stage=%s diag=%s",
+	    level, tas2557 ? 1u : 0u, cut_off ? 1u : 0u, sound_diag_str, hakios_speaker_diag());
 }
 
 static void

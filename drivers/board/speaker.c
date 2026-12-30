@@ -965,7 +965,7 @@ hakios_speaker_healthy(void)
 		return tfa_healthy();
 	}
 	if (tas_board()) {
-		return tas_st.powered;
+		return tas_st.prepared;
 	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];

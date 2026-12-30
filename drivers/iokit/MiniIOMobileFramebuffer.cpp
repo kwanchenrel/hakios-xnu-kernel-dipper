@@ -1502,6 +1502,10 @@ struct RowJob {
 	size_t          ringBytes;
 	const uint8_t * cleanFrom;              /* (fb_scanout_clean) cleaned instead: cleanBytes from cleanFrom */
 	size_t          cleanBytes;
+	const uint8_t * yuvBase;                /* (fb_yuv) YCbCr slice rendered in parallel */
+	uint32_t        yuvYOff, yuvYStride, yuvCOff, yuvCStride, yuvCW, yuvCH;
+	uint64_t        yuvSwFp;
+	bool            yuvVideo;
 };
 
 /* The share `share` of `threads` of a copy of `bytes` (in cache lines), out of the processor's cache afterwards for the display to read. */
@@ -1533,6 +1537,55 @@ cleanSlice(const uint8_t * from, size_t bytes, unsigned share, unsigned threads)
 		__asm__ volatile ("dc cvac, %0" : : "r" (line) : "memory");
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static void
+yuvSlice(const RowJob * job, uint8_t * dstBase, uint32_t rowBytes, unsigned share, unsigned threads)
+{
+	int32_t rows = job->cy1 - job->cy0;
+	int32_t y0 = job->cy0 + (int32_t) ((int64_t) rows * share / threads);
+	int32_t y1 = job->cy0 + (int32_t) ((int64_t) rows * (share + 1) / threads);
+	const int32_t sx = job->sx, sy = job->sy, sw = job->sw, sh = job->sh;
+	const int32_t px0 = job->px0, py0 = job->py0, py1 = job->py1;
+	const int32_t cx0 = job->cx0, cx1 = job->cx1;
+	const int32_t maxCol = sx + sw - 1;
+	const uint32_t cw = job->yuvCW, ch = job->yuvCH;
+	const uint64_t swFp = job->yuvSwFp;
+	const bool video = job->yuvVideo;
+
+	for (int32_t y = y0; y < y1; y++) {
+		const int32_t row = sy + (int32_t) ((int64_t) (y - py0) * sh / (py1 - py0));
+		const uint8_t * yl = job->yuvBase + job->yuvYOff + (size_t) row * job->yuvYStride;
+		const uint8_t * cl = job->yuvBase + job->yuvCOff + (size_t) ((uint32_t) (row / 2) < ch ? (uint32_t) (row / 2) : ch - 1) * job->yuvCStride;
+		uint32_t * to = (uint32_t *) (dstBase + (size_t) y * rowBytes);
+
+		for (int32_t x = cx0; x < cx1; x++) {
+			int32_t column = sx + (int32_t) (((uint64_t) (uint32_t) (x - px0) * swFp) >> 32);
+			if (column > maxCol) {
+				column = maxCol;
+			}
+			const uint32_t c2 = ((uint32_t) (column / 2) < cw ? (uint32_t) (column / 2) : cw - 1) * 2;
+			const int32_t cb = (int32_t) cl[c2] - 128;
+			const int32_t cr = (int32_t) cl[c2 + 1] - 128;
+			int32_t yv, r, g, b;
+
+			if (video) {
+				yv = ((int32_t) yl[column] - 16) * 298;
+				r = (yv + 409 * cr) >> 8;
+				g = (yv - 100 * cb - 208 * cr) >> 8;
+				b = (yv + 516 * cb) >> 8;
+			} else {
+				yv = (int32_t) yl[column] << 8;
+				r = (yv + 359 * cr) >> 8;
+				g = (yv - 88 * cb - 183 * cr) >> 8;
+				b = (yv + 454 * cb) >> 8;
+			}
+			r = r < 0 ? 0 : r > 255 ? 255 : r;
+			g = g < 0 ? 0 : g > 255 ? 255 : g;
+			b = b < 0 ? 0 : b > 255 ? 255 : b;
+			to[x] = 0xff000000u | (uint32_t) r << 16 | (uint32_t) g << 8 | (uint32_t) b;
+		}
+	}
 }
 
 /* (fb_scanout_ring) the picture into a ring buffer: by the presenter and the helpers of the scaling together, or by the presenter alone */
@@ -1614,7 +1667,11 @@ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32
 				const uint32_t * row = (const uint32_t *) (pixels + (size_t) (sy + y - py0) * stride) + sx;
 
 				for (int32_t x = 0; x < sw; x++) {
-					to[px0 + x] = over(row[x], to[px0 + x]);
+					uint32_t v = row[x];
+					if (v == 0) {
+						continue;
+					}
+					to[px0 + x] = (v >> 24) == 255 ? v : over(v, to[px0 + x]);
 				}
 				continue;
 			}
@@ -1667,11 +1724,21 @@ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32
 				uint32_t c = column[i], w = weights[i], a = from[c];
 				uint32_t value = w == 0 || a == from[c + 1] ? a : blend(a, from[c + 1], w);
 
-				out[i] = job->over ? over(value, out[i]) : value;
+				if (job->over) {
+					if (value != 0) {
+						out[i] = (value >> 24) == 255 ? value : over(value, out[i]);
+					}
+				} else {
+					out[i] = value;
+				}
 			}
 		} else if (job->over) {
 			for (int32_t x = cx0; x < cx1; x++) {
-				to[x] = over(from[fColumn[x]], to[x]);
+				uint32_t v = from[fColumn[x]];
+				if (v == 0) {
+					continue;
+				}
+				to[x] = (v >> 24) == 255 ? v : over(v, to[x]);
 			}
 		} else {
 			for (int32_t x = cx0; x < cx1; x++) {
@@ -1738,6 +1805,8 @@ IOMobileFramebuffer::helperMain(void * self, wait_result_t result __unused)
 			cleanSlice(job->cleanFrom, job->cleanBytes, index + 1, fb->fThreads);
 		} else if (job->ringTo != NULL) {
 			ringSlice(job->ringTo, job->ringFrom, job->ringBytes, index + 1, fb->fThreads);
+		} else if (job->yuvBase != NULL) {
+			yuvSlice(job, fb->fBackBuffer ? fb->fBackBuffer : fb->fBase, fb->fRowBytes, index + 1, fb->fThreads);
 		} else if (job->pixels == NULL) {
 			int32_t y0 = (int32_t) ((int64_t) fb->fPanelHeight * (index + 1) / fb->fThreads);
 			int32_t y1 = (int32_t) ((int64_t) fb->fPanelHeight * (index + 2) / fb->fThreads);
@@ -1991,32 +2060,55 @@ IOMobileFramebuffer::drawYUV(MiniIOSurface * s, const int32_t * src, const int32
 	if (!panelSpan(dx, dw, fWidth, fPanelWidth, &px0, &px1) || !panelSpan(dy, dh, fHeight, fPanelHeight, &py0, &py1)) {
 		return false;
 	}
-	for (int32_t y = py0 > 0 ? py0 : 0; y < py1 && (uint32_t) y < fPanelHeight; y++) {
-		const int32_t row = sy + (int32_t) ((int64_t) (y - py0) * sh / (py1 - py0));
-		const uint8_t * yl = base + luma->offset + (size_t) row * luma->bytesPerRow;
-		const uint8_t * cl = base + chroma->offset + (size_t) (row / 2 < (int32_t) chroma->height ? row / 2 :
-		    (int32_t) chroma->height - 1) * chroma->bytesPerRow;
-		uint32_t * to = (uint32_t *) ((fBackBuffer ? fBackBuffer : fBase) + (size_t) y * fRowBytes);
+	int32_t cx0 = px0 > 0 ? px0 : 0;
+	int32_t cx1 = px1 < (int32_t) fPanelWidth ? px1 : (int32_t) fPanelWidth;
+	int32_t cy0 = py0 > 0 ? py0 : 0;
+	int32_t cy1 = py1 < (int32_t) fPanelHeight ? py1 : (int32_t) fPanelHeight;
 
-		for (int32_t x = px0 > 0 ? px0 : 0; x < px1 && (uint32_t) x < fPanelWidth; x++) {
-			const int32_t column = sx + (int32_t) ((int64_t) (x - px0) * sw / (px1 - px0));
-			const int32_t c2 = (column / 2 < (int32_t) chroma->width ? column / 2 : (int32_t) chroma->width - 1) * 2;
-			int32_t yv = yl[column], cb = cl[c2] - 128, cr = cl[c2 + 1] - 128;
-			int32_t r, g, b;
+	if (cx1 <= cx0 || cy1 <= cy0) {
+		return true;
+	}
+	RowJob job;
 
-			if (video) {
-				yv = (yv - 16) * 298 >> 8;
-				cb = cb * 255 / 224;
-				cr = cr * 255 / 224;
-			}
-			r = yv + (359 * cr >> 8);
-			g = yv - ((88 * cb + 183 * cr) >> 8);
-			b = yv + (454 * cb >> 8);
-			r = r < 0 ? 0 : r > 255 ? 255 : r;
-			g = g < 0 ? 0 : g > 255 ? 255 : g;
-			b = b < 0 ? 0 : b > 255 ? 255 : b;
-			to[x] = 0xff000000u | (uint32_t) r << 16 | (uint32_t) g << 8 | (uint32_t) b;
+	bzero(&job, sizeof(job));
+	job.sx = sx;
+	job.sy = sy;
+	job.sw = sw;
+	job.sh = sh;
+	job.px0 = px0;
+	job.py0 = py0;
+	job.py1 = py1;
+	job.cx0 = cx0;
+	job.cx1 = cx1;
+	job.cy0 = cy0;
+	job.cy1 = cy1;
+	job.yuvBase = base;
+	job.yuvYOff = luma->offset;
+	job.yuvYStride = luma->bytesPerRow;
+	job.yuvCOff = chroma->offset;
+	job.yuvCStride = chroma->bytesPerRow;
+	job.yuvCW = chroma->width;
+	job.yuvCH = chroma->height;
+	job.yuvSwFp = ((uint64_t) (uint32_t) sw << 32) / (uint32_t) (px1 - px0);
+	job.yuvVideo = video;
+
+	uint8_t * dstBase = fBackBuffer ? fBackBuffer : fBase;
+
+	if (fThreads <= 1 || fHelpersStarted + 1 < fThreads) {
+		yuvSlice(&job, dstBase, fRowBytes, 0, 1);
+	} else {
+		IOLockLock(fHelperLock);
+		fHelperJob = &job;
+		fHelpersBusy = fThreads - 1;
+		fHelperGeneration++;
+		IOLockWakeup(fHelperLock, &fHelperGeneration, false);
+		IOLockUnlock(fHelperLock);
+		yuvSlice(&job, dstBase, fRowBytes, 0, fThreads);
+		IOLockLock(fHelperLock);
+		while (fHelpersBusy != 0) {
+			IOLockSleep(fHelperLock, &fHelpersBusy, THREAD_UNINT);
 		}
+		IOLockUnlock(fHelperLock);
 	}
 	return true;
 }
