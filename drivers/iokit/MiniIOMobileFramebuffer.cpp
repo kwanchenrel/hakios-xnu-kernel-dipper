@@ -188,7 +188,6 @@ static uint64_t gLastVideoAt, gHoldBlackLogAt;
 static uint32_t gHoldBlackStreak;
 static uint32_t gBzeroCount, gHoldBlackSuppressed, gBlackFlushed;
 static uint32_t gComposeFlipOk, gComposeFlipTimeout, gComposeFlipSkip, gComposeFlipSkipLogged;
-static int32_t gScanoutRingShown = -1, gScanoutRingPending = -1;
 /*
  * Boot-arg fb_threads=N (1 to 8): so many processors scale a frame onto the panel together (see
  * drawRows()). Three by default: a frame is in the panel's memory 3 ms after its turn instead of 9
@@ -3314,24 +3313,14 @@ IOMobileFramebuffer::composeFlip(void)
 	/* Wait for the previous flip to latch before writing the next ring buffer. */
 	if (!hakios_display_scanout_settle()) {
 		gComposeFlipTimeout++;
-		gScanoutRingShown = -1;
-		gScanoutRingPending = -1;
 		hakios_display_scanout_restore();
 		gScanoutRingOn = false;
 		scanoutRelease();
 		IOLockUnlock(gScanoutLock);
 		return false;
 	}
-	if (gScanoutRingPending >= 0) {
-		gScanoutRingShown = gScanoutRingPending;
-		gScanoutRingPending = -1;
-	}
 	scanoutLetGo();
 	unsigned k = gScanoutRingNext;
-	for (unsigned tries = 0; tries < SCANOUT_RING &&
-	    ((int32_t) k == gScanoutRingShown || (int32_t) k == gScanoutRingPending); tries++) {
-		k = (k + 1) % SCANOUT_RING;
-	}
 	uint8_t * dst = (uint8_t *) gScanoutRingMemory[k]->getBytesNoCopy();
 	uint32_t phys = gScanoutRingAddress[k];
 	IOLockUnlock(gScanoutLock);
@@ -3342,8 +3331,6 @@ IOMobileFramebuffer::composeFlip(void)
 	gScanoutRestorePending = false;
 	if (!hakios_display_scanout_show(phys, fRowBytes, fPanelWidth, fPanelHeight, gScanoutAsync == 0, NULL, 0)) {
 		gComposeFlipTimeout++;
-		gScanoutRingShown = -1;
-		gScanoutRingPending = -1;
 		hakios_display_scanout_restore();
 		hakios_display_scanout_rearm();
 		gScanoutRingOn = false;
@@ -3351,7 +3338,6 @@ IOMobileFramebuffer::composeFlip(void)
 		IOLockUnlock(gScanoutLock);
 		return false;
 	}
-	gScanoutRingPending = (int32_t) k;
 	gScanoutRingNext = (k + 1) % SCANOUT_RING;
 	gScanoutRingOn = true;
 	gComposeFlipOk++;
