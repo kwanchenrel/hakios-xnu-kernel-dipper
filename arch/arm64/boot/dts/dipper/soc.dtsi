@@ -27,7 +27,7 @@
 
 	smmu {
 		apps = <0x15000000>;
-		audio-stream = <0x1801 0x0>;
+		audio-stream = <0x1821 0x0>;
 	};
 
 	spmi {

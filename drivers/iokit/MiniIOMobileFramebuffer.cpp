@@ -496,6 +496,8 @@ static uint64_t gScanoutWaited, gScanoutWaitedMax;      /* ... and for how long 
 static uint32_t gScanoutFrames, gScanoutCopied, gScanoutWhy[9];
 static uint32_t gDiagScTotal, gDiagCpTotal, gDiagLastHeld, gDiagLastStale;
 static uint64_t gDiagLastFps, gDiagLastDrawUs, gDiagLastGpuUs, gDiagLastBeatUs;
+static uint64_t gPhaseScTime, gPhaseYuvTime, gPhaseLayTime, gPhaseCpTime;
+static uint64_t gDiagLastScUs, gDiagLastYuvUs, gDiagLastLayUs, gDiagLastCpUs;
 
 struct panel_scan {
 	bool            ok;
@@ -3071,10 +3073,19 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 					IOLog("MiniIOMobileFramebuffer: fb_ubwc: the display missed %u frames in a row: the next compressed frame tries again\n",
 					    SCANOUT_FAILS_MAX);
 				}
+			} else if (video) {
+				hakios_display_video_stage(NULL);
+				IOLog("MiniIOMobileFramebuffer: fb_video_pipe: %u video misses in a row; keeping ring 2 zero-copy\n",
+				    SCANOUT_FAILS_MAX);
 			} else if (gScanoutRing == 2) {
-				gScanoutRing = 1;               /* (the ring copy, as the default does) */
-				hakios_display_scanout_irq_wait(false);
-				IOLog("MiniIOMobileFramebuffer: fb_scanout: ring 2 gives up: the ring copy (ring 1) from now on\n");
+				if (scanoutRingMake(s->info.bytesPerRow * s->info.height)) {
+					gScanoutRing = 1;               /* (the ring copy, as the default does) */
+					hakios_display_scanout_irq_wait(false);
+					IOLog("MiniIOMobileFramebuffer: fb_scanout: ring 2 gives up: the ring copy (ring 1) from now on\n");
+				} else {
+					IOLog("MiniIOMobileFramebuffer: fb_scanout: ring 2 missed %u frames in a row; ring 1 unavailable, staying on ring 2\n",
+					    SCANOUT_FAILS_MAX);
+				}
 			} else {
 				gScanoutGaveUp = true;
 				IOLog("MiniIOMobileFramebuffer: fb_scanout: the display did not take frames: frames are copied from now on\n");
@@ -3297,7 +3308,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			began = mach_absolute_time();
 		}
 	}
+	uint64_t ph0 = mach_absolute_time();
 	bool direct = gScanout != 0 && scanoutFrame(swap, surfaces);
+	gPhaseScTime += mach_absolute_time() - ph0;
 
 	if (!direct && swapHasCompressed(surfaces)) {
 		/*
@@ -3442,8 +3455,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		memcpy(src, swap + SWAP_SOURCE(layer), sizeof(src));
 		memcpy(dst, swap + SWAP_DEST(layer), sizeof(dst));
 		OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
-		if (drawYUV(s, src, dst)) {
-			fOver = true;
+		{
+			uint64_t phYuv = mach_absolute_time();
+			if (drawYUV(s, src, dst)) {
+				fOver = true;
+			}
+			gPhaseYuvTime += mach_absolute_time() - phYuv;
 		}
 		OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 		SCANOUT_WAKE();
@@ -3533,7 +3550,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 				PE_initialize_console(NULL, kPEReleaseScreen);
 			}
 			OSIncrementAtomic((volatile SInt32 *) &s->shownReading);
-			drawLayer(s, src, dst);
+			{
+				uint64_t phLay = mach_absolute_time();
+				drawLayer(s, src, dst);
+				gPhaseLayTime += mach_absolute_time() - phLay;
+			}
 			OSDecrementAtomic((volatile SInt32 *) &s->shownReading);
 			SCANOUT_WAKE();
 			if (layer == 0) {
@@ -3543,7 +3564,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	composed = mach_absolute_time();
 	if (!direct) {
+		uint64_t phCp = mach_absolute_time();
 		copyBackBuffer();
+		gPhaseCpTime += mach_absolute_time() - phCp;
 	}
 	if (gScanoutRestorePending) {
 		/* this frame is in the panel's memory now: the pipe may go back to it (see gScanoutRestoreLate) */
@@ -3608,7 +3631,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	gFramesAt = mach_absolute_time();
 	__atomic_fetch_add(&gFramesOut, 1, __ATOMIC_SEQ_CST);
 	if (direct && gScanoutLate && gScanoutRing == 1) {
+		uint64_t phCp = mach_absolute_time();
 		scanoutFlip();
+		gPhaseCpTime += mach_absolute_time() - phCp;
 	}
 	drawn = mach_absolute_time();
 	if (recorded != NULL && gRecSeconds != 0) {
@@ -3649,6 +3674,11 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		gDiagLastBeatUs = fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0;
 		gDiagLastHeld = fStatHeld;
 		gDiagLastStale = fStatStale;
+		gDiagLastScUs = micros(gPhaseScTime) / fStatFrames;
+		gDiagLastYuvUs = micros(gPhaseYuvTime) / fStatFrames;
+		gDiagLastLayUs = micros(gPhaseLayTime) / fStatFrames;
+		gDiagLastCpUs = micros(gPhaseCpTime) / fStatFrames;
+		gPhaseScTime = gPhaseYuvTime = gPhaseLayTime = gPhaseCpTime = 0;
 		printf("MiniIOMobileFramebuffer: %u frames in %llu ms (%llu a second), %llu us each in the driver, after %llu us "
 		    "waiting for the GPU and, %u of them, %llu us for the next refresh; %u swaps waited for the frame before, "
 		    "%u gave up; %u swaps came a refresh late themselves\n", fStatFrames, nanos / NSEC_PER_MSEC,
@@ -4514,12 +4544,14 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 
 	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
 	snprintf(buf, size,
-	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu",
+	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu",
 	    gScanout, gScanoutRing, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
 	    gDiagScTotal + gScanoutFrames, gDiagCpTotal + gScanoutCopied,
 	    gScanoutWhy[0], gScanoutWhy[1], gScanoutWhy[2], gScanoutWhy[3],
 	    gScanoutWhy[4], gScanoutWhy[5], gScanoutWhy[6],
 	    (unsigned long long)gDiagLastFps, (unsigned long long)gDiagLastDrawUs,
 	    (unsigned long long)gDiagLastGpuUs, (unsigned long long)gDiagLastBeatUs,
-	    gDiagLastHeld, gDiagLastStale, (unsigned long long)irqs);
+	    gDiagLastHeld, gDiagLastStale, (unsigned long long)irqs,
+	    (unsigned long long)gDiagLastScUs, (unsigned long long)gDiagLastYuvUs,
+	    (unsigned long long)gDiagLastLayUs, (unsigned long long)gDiagLastCpUs);
 }

@@ -815,16 +815,24 @@ space_on(void)
 	space.on = true;
 	put(&apps_smmu, "s2cr", s2cr, space.context);
 	put(&apps_smmu, "smr", smr, sees);
-	if (get(&apps_smmu, "smr", smr) != sees || (get(&apps_smmu, "s2cr", s2cr) & 0x300ff) != space.context ||
-	    !(get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR) & 1) ||
-	    get(&apps_smmu_context, "ttbr0, low", SMMU_CB_TTBR0) != (uint32_t)table_root) {
-		snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:smmu-wr(m=%u,c=%u,smr=%#x,s2cr=%#x,sctlr=%#x)",
-		    space.match, space.context, get(&apps_smmu, "smr", smr), get(&apps_smmu, "s2cr", s2cr),
-		    get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR));
-		say("sound: THE SMMU DID NOT TAKE WHAT WAS WRITTEN: stream %#x is not going through context %u\n", AUDIO_STREAM,
-		    space.context);
-		space_off();            /* (nobody uses it now: what was written is put back, not left behind) */
-		return false;
+	{
+		uint32_t rb_scr0 = get(&apps_smmu, "scr0", SMMU_SCR0);
+		uint32_t rb_smr = get(&apps_smmu, "smr", smr);
+		uint32_t rb_s2cr = get(&apps_smmu, "s2cr", s2cr);
+		uint32_t rb_cbar = get(&apps_smmu_second, "cbar", SMMU_CBAR(space.context));
+		uint32_t rb_sctlr = get(&apps_smmu_context, "sctlr", SMMU_CB_SCTLR);
+		if (rb_smr != sees || (rb_s2cr & 0x300ff) != space.context ||
+		    !(rb_sctlr & 1) ||
+		    get(&apps_smmu_context, "ttbr0, low", SMMU_CB_TTBR0) != (uint32_t)table_root) {
+			snprintf(sound_diag_str, sizeof(sound_diag_str),
+			    "fail:smmu-wr(m=%u,c=%u,scr0=%#x,smr=%#x,cbar=%#x,s2cr=%#x,sctlr=%#x)",
+			    space.match, space.context, rb_scr0, rb_smr, rb_cbar, rb_s2cr, rb_sctlr);
+			say("sound: THE SMMU DID NOT TAKE WHAT WAS WRITTEN: stream %#x is not going through context %u "
+			    "(scr0=%#x smr=%#x cbar=%#x s2cr=%#x sctlr=%#x)\n",
+			    AUDIO_STREAM, space.context, rb_scr0, rb_smr, rb_cbar, rb_s2cr, rb_sctlr);
+			space_off();            /* (nobody uses it now: what was written is put back, not left behind) */
+			return false;
+		}
 	}
 	say("sound: THE AUDIO STREAM GOES THROUGH CONTEXT %u of the SMMU, with our page tables\n", space.context);
 	if (space.fastrpc_ok) {
