@@ -1712,6 +1712,36 @@ save_slot(struct head *old, int *best_out)
 	return slot;
 }
 
+static void
+save_wlan_known(void)
+{
+	unsigned char b[73];
+	size_t len = sizeof(b);
+	int fd;
+	ssize_t n;
+
+	if (sysctlbyname("kern.sweet_wlan_known", b, &len, NULL, 0) != 0 || len != sizeof(b) ||
+	    b[0] != 1 || b[1] < 1 || b[1] > 32) {
+		return;
+	}
+	if (mkdir("/private/var/hakios", 0700) != 0 && errno != EEXIST) {
+		return;
+	}
+	unlink("/private/var/hakios/wlan-known.tmp");
+	fd = open("/private/var/hakios/wlan-known.tmp", O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) {
+		return;
+	}
+	n = write(fd, b, sizeof(b));
+	fsync(fd);
+	close(fd);
+	if (n == (ssize_t)sizeof(b) && rename("/private/var/hakios/wlan-known.tmp", "/private/var/hakios/wlan-known") == 0) {
+		printf("var_store: saved wlan-known (%u B)\n", (unsigned)len);
+	} else {
+		unlink("/private/var/hakios/wlan-known.tmp");
+	}
+}
+
 static int
 save(void)
 {
@@ -1720,6 +1750,7 @@ save(void)
 	static uint8_t block[BLOCK];
 
 	memset(&old, 0, sizeof(old));
+	save_wlan_known();
 	slot = save_slot(&old, &best);
 	printf("var_store: saving into slot %d (slot %d holds generation %llu)\n", slot, best,
 	    best < 0 ? 0ULL : (unsigned long long)old.generation);

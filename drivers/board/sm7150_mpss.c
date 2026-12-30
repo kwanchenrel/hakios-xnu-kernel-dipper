@@ -7335,9 +7335,15 @@ ew_a80211(bool set, struct sweet_a80211req *rq)
 		}
 		break;
 	}
-	case 106: {                                             /* RSSI_BOUNDS: 16 bytes {version=1, min=-100, max=-30, threshold=-75} */
+	case 106: {                                             /* RSSI_BOUNDS: 16 bytes {version=1, min=-100, max=-30, threshold=-80} */
 		if (!set) {
-			int32_t out[4] = { 1, -100, -30, -75 };
+			int32_t thresh = -80;
+			int32_t arg = 0;
+
+			if (PE_parse_boot_argn("wifi_rssi_threshold", &arg, sizeof(arg)) && arg <= -50 && arg >= -95) {
+				thresh = arg;
+			}
+			int32_t out[4] = { 1, -100, -30, thresh };
 			err = ew_a80211_out(rq, out, sizeof(out));
 		}
 		break;

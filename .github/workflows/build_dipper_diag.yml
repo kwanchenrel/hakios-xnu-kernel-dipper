@@ -43,7 +43,7 @@ jobs:
           ln -sfn "$PWD/kernel/host/llvm/ld" ../xnu-12377-hakios-deps/host/bin/ld64
           echo "$XNU_CLANG_DIR" > ../xnu-12377-hakios-deps/host/clang-dir
 
-      - name: Build hakios_diag (arm64)
+      - name: Build hakios_diag, init, and var_store (arm64)
         run: |
           export PATH="$PWD/../xnu-12377-hakios-deps/host/bin:$XNU_CLANG_DIR:$PATH"
           mkdir -p /tmp/diag-out
@@ -51,7 +51,17 @@ jobs:
             -isysroot "$DARWIN_SDK" -fuse-ld=lld -O2 -Wall \
             darwin/userland/hakios_diag.c -o /tmp/diag-out/hakios_diag
           ldid -Cadhoc -S /tmp/diag-out/hakios_diag
-          ls -lh /tmp/diag-out/hakios_diag
+          CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
+          LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000 -Wl,-no_fixup_chains"
+          $CC -I"$PWD/lib/libmini" -c "$PWD/lib/libmini/mini.c" -o /tmp/diag-out/mini.o
+          $CC -c "$PWD/lib/libmini/start.S" -o /tmp/diag-out/start.o
+          for prog in init var_store; do
+            $CC -I"$PWD/lib/libmini" $LD -o "/tmp/diag-out/$prog" "$PWD/init/$prog.c" /tmp/diag-out/mini.o /tmp/diag-out/start.o
+            python3 kernel/host/llvm/place-kernel.py --program "/tmp/diag-out/$prog" "/tmp/diag-out/$prog.static" > /dev/null
+            mv "/tmp/diag-out/$prog.static" "/tmp/diag-out/$prog" && chmod 755 "/tmp/diag-out/$prog"
+          done
+          rm -f /tmp/diag-out/mini.o /tmp/diag-out/start.o
+          ls -lh /tmp/diag-out/
 
       - name: Upload hakios_diag
         uses: actions/upload-artifact@v4
