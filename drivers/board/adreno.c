@@ -5654,6 +5654,9 @@ mdp_clock_hz(void)
 {
 	uint32_t cfg = rd(dispcc.base + DISPCC_MDP_CLK_CFG), src = (cfg >> 8) & 7, div = cfg & 0x1fu, parent = 0, l = 0;
 
+	if (cfg == 0) {
+		return 0;
+	}
 	if (src == 0) {
 		parent = 19200000;
 	} else if (src == 1) {

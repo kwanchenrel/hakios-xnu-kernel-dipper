@@ -1291,7 +1291,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		    gScanoutReady ? "the display block can fetch from surfaces" : "not possible on this board, frames are copied", fWidth,
 		    fHeight);
 	}
-	if (gDoubleBuffer || hakios_backlight_soft()) {
+	if (gDoubleBuffer || hakios_backlight_soft() || gYUV != 0) {
 		vm_size_t backBufferSize = (vm_size_t) fPanelHeight * fRowBytes;
 		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 		    kIODirectionInOut, backBufferSize, 64);
@@ -2838,7 +2838,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		why = "a compressed surface is not copied (fb_scanout_ring=1)";
 		reason = 8;
 	}
-	if (why == NULL && (fBackBuffer != NULL || hakios_backlight_dim() < 256)) {
+	if (why == NULL && (gDoubleBuffer != 0 || hakios_backlight_dim() < 256)) {
 		why = "the panel's light is made here or there is a backbuffer";
 		reason = 2;
 	}
