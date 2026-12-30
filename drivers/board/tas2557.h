@@ -30,6 +30,14 @@ static struct tas2557_state tas_st = {
 	.page = 256,
 };
 
+static const char *tas_fail_why = "none";
+
+static const char *
+tas2557_diag(void)
+{
+	return tas_fail_why;
+}
+
 static bool
 tas_wraw(uint8_t reg, const uint8_t *v, unsigned n)
 {
@@ -197,6 +205,7 @@ tas2557_prepare(const uint8_t *raw, uint64_t size)
 	uint8_t id = 0, fmt = 0;
 
 	if (raw == NULL || size < 64 || memcmp(raw, "5552", 4) != 0) {
+		tas_fail_why = "hdr";
 		say("tas2557: bad firmware header (%llu bytes)\n", size);
 		return false;
 	}
@@ -210,29 +219,46 @@ tas2557_prepare(const uint8_t *raw, uint64_t size)
 	(void)tas_be(raw, (size_t)size, &at, 4, &bad);
 	(void)tas_be(raw, (size_t)size, &at, 4, &bad);
 	unsigned np = tas_be(raw, (size_t)size, &at, 2, &bad);
+	if (np == 0 || np > 16) bad = true;
 	for (unsigned i = 0; !bad && i < np; i++) {
 		tas_skip_name(raw, (size_t)size, &at, &bad);
 		tas_read_blk(raw, (size_t)size, &at, &bad, i == 0 ? &pll0 : &tmp);
 	}
 	unsigned ng = tas_be(raw, (size_t)size, &at, 2, &bad);
+	if (ng == 0 || ng > 16) bad = true;
 	for (unsigned i = 0; !bad && i < ng; i++) {
 		tas_skip_name(raw, (size_t)size, &at, &bad);
-		(void)tas_be(raw, (size_t)size, &at, 4, &bad); /* app_mode + pdm + etc */
-		(void)tas_be(raw, (size_t)size, &at, 4, &bad);
-		tas_read_blk(raw, (size_t)size, &at, &bad, i == 0 ? &prog0 : &tmp);
+		(void)tas_be(raw, (size_t)size, &at, 1, &bad);
+		(void)tas_be(raw, (size_t)size, &at, 2, &bad);
+		tas_skip_name(raw, (size_t)size, &at, &bad);
+		unsigned nblk = tas_be(raw, (size_t)size, &at, 2, &bad);
+		if (nblk == 0 || nblk > 16) bad = true;
+		for (unsigned j = 0; !bad && j < nblk; j++) {
+			tas_read_blk(raw, (size_t)size, &at, &bad, (i == 0 && j == 0) ? &prog0 : &tmp);
+		}
 	}
 	unsigned nc = tas_be(raw, (size_t)size, &at, 2, &bad);
-	for (unsigned i = 0; !bad && i < nc && i == 0; i++) {
+	if (nc == 0 || nc > 64) bad = true;
+	for (unsigned i = 0; !bad && i < nc; i++) {
 		tas_skip_name(raw, (size_t)size, &at, &bad);
-		(void)tas_be(raw, (size_t)size, &at, 4, &bad);
-		(void)tas_be(raw, (size_t)size, &at, 4, &bad);
 		(void)tas_be(raw, (size_t)size, &at, 2, &bad);
+		(void)tas_be(raw, (size_t)size, &at, 1, &bad); /* prog */
+		(void)tas_be(raw, (size_t)size, &at, 1, &bad); /* pll */
+		(void)tas_be(raw, (size_t)size, &at, 4, &bad); /* rate */
+		(void)tas_be(raw, (size_t)size, &at, 1, &bad); /* src */
+		(void)tas_be(raw, (size_t)size, &at, 4, &bad); /* input */
+		tas_skip_name(raw, (size_t)size, &at, &bad);
 		unsigned nb = tas_be(raw, (size_t)size, &at, 2, &bad);
+		if (nb > 16) bad = true;
 		for (unsigned j = 0; !bad && j < nb; j++) {
-			tas_read_blk(raw, (size_t)size, &at, &bad, j == 0 ? &pre0 : j == 1 ? &coeff0 : &tmp);
+			uint32_t btype = (at + 4 <= (size_t)size) ?
+			    ((uint32_t)raw[at] << 24 | (uint32_t)raw[at + 1] << 16 | (uint32_t)raw[at + 2] << 8 | raw[at + 3]) : 0;
+			tas_read_blk(raw, (size_t)size, &at, &bad,
+			    (i == 0 && btype == 4) ? &pre0 : (i == 0 && btype == 3) ? &coeff0 : &tmp);
 		}
 	}
 	if (bad || prog0.cmds == NULL || pll0.cmds == NULL) {
+		tas_fail_why = "parse";
 		say("tas2557: firmware parse failed\n");
 		return false;
 	}
@@ -244,12 +270,14 @@ tas2557_prepare(const uint8_t *raw, uint64_t size)
 	sleep_ms(2);
 	tas_st.book = tas_st.page = 256;
 	if (!tas_w1(0, 0, 1, 1)) {
+		tas_fail_why = "nack";
 		say("tas2557: soft reset NACK\n");
 		return false;
 	}
 	sleep_ms(2);
 	tas_st.book = tas_st.page = 256;
 	if (!tas_r1(0, 0, 3, &id)) {
+		tas_fail_why = "id";
 		say("tas2557: ID read failed\n");
 		return false;
 	}
@@ -258,21 +286,29 @@ tas2557_prepare(const uint8_t *raw, uint64_t size)
 	static const uint8_t p0[][2] = { {21, 0x05}, {45, 0x21}, {46, 0x21}, {37, 0x5a} };
 	static const uint8_t p1[][2] = { {106, 0x71}, {108, 0x11}, {109, 0x11}, {110, 0x11}, {111, 0x01}, {64, 0x07}, {114, 0x80} };
 	for (unsigned i = 0; i < 4; i++) {
-		if (!tas_w1(0, 0, p0[i][0], p0[i][1])) return false;
+		if (!tas_w1(0, 0, p0[i][0], p0[i][1])) { tas_fail_why = "def"; return false; }
 	}
 	for (unsigned i = 0; i < 7; i++) {
-		if (!tas_w1(0, 1, p1[i][0], p1[i][1])) return false;
+		if (!tas_w1(0, 1, p1[i][0], p1[i][1])) { tas_fail_why = "def"; return false; }
 	}
 	if (!tas_r1(0, 1, 1, &fmt) || !tas_w1(0, 1, 1, (uint8_t)((fmt & ~0x18u) | 1))) {
+		tas_fail_why = "def";
 		return false;
 	}
-	if (!tas_exec_blk(&prog0) || !tas_exec_blk(&pll0)) {
-		say("tas2557: prog/pll download failed\n");
+	if (!tas_exec_blk(&prog0)) {
+		tas_fail_why = "prog";
+		say("tas2557: prog download failed\n");
+		return false;
+	}
+	if (!tas_exec_blk(&pll0)) {
+		tas_fail_why = "pll";
+		say("tas2557: pll download failed\n");
 		return false;
 	}
 	if (pre0.cmds != NULL) (void)tas_exec_blk(&pre0);
 	if (coeff0.cmds != NULL) (void)tas_exec_blk(&coeff0);
 	tas_st.prepared = true;
+	tas_fail_why = "ok";
 	say("tas2557: prepared (held in shutdown until playback)\n");
 	return true;
 }

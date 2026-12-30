@@ -696,6 +696,12 @@ tas_board(void)
 	return b != NULL && b->name != NULL && strcmp(b->name, "dipper") == 0;
 }
 
+const char *
+hakios_speaker_diag(void)
+{
+	return tas_board() ? tas2557_diag() : "na";
+}
+
 bool
 hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 {

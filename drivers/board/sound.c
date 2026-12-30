@@ -2009,6 +2009,8 @@ take_down(void)
 	lck_mtx_unlock(&sound_lock);
 }
 
+extern const char *hakios_speaker_diag(void);
+
 void
 hakios_sound_diag_snapshot(char *buf, size_t size)
 {
@@ -2095,7 +2097,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 
 		announce("the amplifiers, set up from Android's Music profile, powered down until Darwin plays");
 		if (!hakios_speaker_prepare(acf, acf_size)) {
-			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:speaker_prepare");
+			snprintf(sound_diag_str, sizeof(sound_diag_str), "fail:speaker_prepare(%s)", hakios_speaker_diag());
 			goto out;
 		}
 		hakios_adsp_fw_free(acf, acf_size);
