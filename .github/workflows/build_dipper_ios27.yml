@@ -1,6 +1,16 @@
-name: Build dipper iOS 27.2 (24B119) identity, rootfs, and lean system image
+name: Build dipper iOS 27.2 (24B119) identity, rootfs, and system image
 on:
   workflow_dispatch:
+    inputs:
+      image_mode:
+        description: 'System image profile (lean, prune-metal, full-metal)'
+        required: false
+        default: 'prune-metal'
+        type: choice
+        options:
+          - lean
+          - prune-metal
+          - full-metal
 
 jobs:
   ios27-image:
@@ -145,12 +155,21 @@ jobs:
           python3 tools/apfs/mkapfs.py -z -o "$IOS/root26-dsu.apfs" hakios="$IOS/root26-dsu-tree"
           ls -lh "$IOS/identity-n104ap.bin" "$IOS/root26-darwin.apfs" "$IOS/root26-dsu.apfs" "$IOS/flashboot.apfs"
 
-      - name: Build lean iOS 27.2 system APFS image and compress with zstd
+      - name: Build iOS 27.2 system APFS image and compress with zstd
+        env:
+          IMAGE_MODE: ${{ inputs.image_mode || 'prune-metal' }}
         run: |
-          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-lean" JB=0 python3 darwin/tools/mkimage26.py --lean "$IOS/system27-lean.apfs"
-          ls -lh "$IOS/system27-lean.apfs"
-          zstd -T0 -3 "$IOS/system27-lean.apfs" -o "$IOS/system27-lean.apfs.zst"
-          ls -lh "$IOS/system27-lean.apfs.zst"
+          case "$IMAGE_MODE" in
+            lean)        FLAGS="--lean"; OUT="system27-lean.apfs" ;;
+            prune-metal) FLAGS="--prune --metal"; OUT="system27-prune-metal.apfs" ;;
+            full-metal)  FLAGS="--metal"; OUT="system27-full-metal.apfs" ;;
+            *) echo "Unknown image_mode: $IMAGE_MODE"; exit 1 ;;
+          esac
+          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-$IMAGE_MODE" JB=0 python3 darwin/tools/mkimage26.py $FLAGS "$IOS/$OUT"
+          ls -lh "$IOS/$OUT"
+          zstd -T0 -3 "$IOS/$OUT" -o "$IOS/$OUT.zst"
+          rm -f "$IOS/$OUT"
+          ls -lh "$IOS/$OUT.zst"
           df -h
 
       - name: Upload dipper iOS 27.2 boot artifacts
@@ -163,9 +182,9 @@ jobs:
             ${{ env.IOS }}/root26-dsu.apfs
             ${{ env.IOS }}/flashboot.apfs
 
-      - name: Upload dipper iOS 27.2 lean system image (zstd)
+      - name: Upload dipper iOS 27.2 system image (zstd)
         uses: actions/upload-artifact@v4
         with:
-          name: dipper-ios27-system
+          name: dipper-ios27-system-${{ inputs.image_mode || 'prune-metal' }}
           compression-level: 0
-          path: ${{ env.IOS }}/system27-lean.apfs.zst
+          path: ${{ env.IOS }}/system27-*.apfs.zst
