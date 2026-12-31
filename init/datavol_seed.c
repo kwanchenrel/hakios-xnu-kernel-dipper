@@ -91,7 +91,7 @@ dv_sync_ioctl(int fd)
 #define BLOCK           4096u
 #define CHUNK           (1024u * 1024u)
 #define CHUNK_BLOCKS    (CHUNK / BLOCK)
-#define MAX_VOLUME      3129339ull      /* tools/mkdatavol.py: the data window less the 64 MiB scratch area */
+#define MAX_VOLUME      4702203ull      /* dipper sda22 data window less the 64 MiB scratch area (UFS_DATA_BLOCKS) */
 #define FIXED_HDR       80u
 #define MAX_EXTENTS     4096u
 #define DEFAULT_NODE    "/dev/rufs_darwin_data"

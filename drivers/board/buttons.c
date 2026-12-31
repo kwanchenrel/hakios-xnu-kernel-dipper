@@ -64,6 +64,9 @@
 #include "board.h"
 #include "log.h"
 
+extern void hakios_adreno_stop(void);
+#define EXIT_COMBO_HOLD_MS      5000u
+
 /*
  * Every line goes to the loader's log directly as well: without -v the kernel's own messages
  * reach that log only at the end of a run (with the kernel's message buffer), and "bench log"
@@ -631,7 +634,7 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 	bool known, pon_known, pin_known;
 	bool woken = false, safety = false;     /* (the last wait was an interrupt's / a safety sleep) */
 	unsigned misses = 0, empty_wakes = 0;
-	uint64_t summary_at = 0;
+	uint64_t summary_at = 0, exit_hold_since = 0;
 	bool status_said = false;
 
 	printf("buttons: step 1: map the PMIC arbiter (%#x, %#x, %#x) and read its version\n", board->spmi.core, board->spmi.cnfg,
@@ -717,6 +720,18 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 
 			absolutetime_to_nanoseconds(mach_absolute_time(), &up_ms);
 			up_ms /= NSEC_PER_MSEC;
+			if (volume_up.down && volume_down.down) {
+				if (exit_hold_since == 0) {
+					exit_hold_since = up_ms ? up_ms : 1;
+					say("buttons: volume-up + volume-down held: hold %u ms to exit cleanly\n", EXIT_COMBO_HOLD_MS);
+				} else if (up_ms - exit_hold_since >= EXIT_COMBO_HOLD_MS) {
+					say("\n--- volume-up + volume-down held for %u ms: back to the loader ---\n", EXIT_COMBO_HOLD_MS);
+					hakios_adreno_stop();
+					loader_return();
+				}
+			} else {
+				exit_hold_since = 0;
+			}
 			if (summary_at == 0) {
 				summary_at = up_ms + 10 * 1000;
 			}
