@@ -4718,6 +4718,7 @@ static const uint32_t scanout_regs[] = { SSPP_SRC_SIZE, SSPP_SRC_IMG_SIZE, SSPP_
 #define CTL_LAYER_BORDER        (1u << 24)      /* CTL_MIXER_BORDER_OUT */
 #define CTL_LAYER_VIG1_FIELD    (7u << 3)       /* vig1 bits 5:3, vig0 bits 2:0 */
 #define CTL_LAYER_VIDEO         (CTL_LAYER_BORDER | 4u << 3 | 5u)       /* vig1 at stage 2 (field 4), vig0 at stage 3 (field 5) */
+#define CTL_LAYER_VIDEO_ONLY    (CTL_LAYER_BORDER | 4u << 3)            /* vig1 at stage 2 (field 4), vig0 unused (fullscreen 0x4) */
 #define LM_STAGE2               0x050u          /* blend op at +0, const alpha at +4 (LM_BLEND0_OP, LM_BLEND0_CONST_ALPHA) */
 #define LM_STAGE3               0x068u
 #define LM_BLEND_VIDEO_OP       0x100u          /* opaque: BG_ALPHA_BG_CONST, bg factor 0: vig1 replaces what is under it */
@@ -5726,9 +5727,9 @@ hakios_display_video_open(void)
  * first, once the flip before has latched). p NULL: the video is left (the next flush takes the firmware's registers back). False, and nothing
  * written: scan-out is not open at mode 2, or it is marked broken, or the video was not saved.
  */
-bool hakios_display_video_stage(const struct fb_video_plan * p);
+bool hakios_display_video_stage(const struct fb_video_plan * p, bool with_ui);
 bool
-hakios_display_video_stage(const struct fb_video_plan * p)
+hakios_display_video_stage(const struct fb_video_plan * p, bool with_ui)
 {
 	uint32_t force, w, h, dst_w, dst_h;
 
@@ -5790,9 +5791,15 @@ hakios_display_video_stage(const struct fb_video_plan * p)
 	hakios_barrier();
 	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE2, LM_BLEND_VIDEO_OP);
 	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE2 + 4, LM_CONST_ALPHA_OPAQUE);
-	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3, LM_BLEND_UI_OP);
-	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3 + 4, LM_CONST_ALPHA_OPAQUE);
-	wr(scanout.mdp.base + DPU_CTL0 + CTL_LAYER_LM0, CTL_LAYER_VIDEO);
+	if (with_ui) {
+		wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3, LM_BLEND_UI_OP);
+		wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3 + 4, LM_CONST_ALPHA_OPAQUE);
+		wr(scanout.mdp.base + DPU_CTL0 + CTL_LAYER_LM0, CTL_LAYER_VIDEO);
+	} else {
+		wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3, video.lm[2]);
+		wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3 + 4, video.lm[3]);
+		wr(scanout.mdp.base + DPU_CTL0 + CTL_LAYER_LM0, CTL_LAYER_VIDEO_ONLY);
+	}
 	hakios_barrier();
 	if (video.shown++ < 3) {
 		printf("adreno: video: frame %u read back: vig1 src %#x out %#x/%#x luma %#x chroma %#x ystride %#x format %#x unpack %#x "
@@ -5807,6 +5814,42 @@ hakios_display_video_stage(const struct fb_video_plan * p)
 		    rd(scanout.mdp.base + DPU_LM0 + LM_STAGE3), rd(scanout.mdp.base + DPU_LM0 + LM_STAGE3 + 4),
 		    rd(scanout.mdp.base + DPU_CTL0 + CTL_LAYER_LM0));
 	}
+	return true;
+}
+
+/* Flush vig1-only fullscreen video (tops == 0, no vig0 UI surface on top) via CTL_FLUSH (DPU_FLUSH_VIDEO). */
+bool hakios_display_video_show(bool wait);
+bool
+hakios_display_video_show(bool wait)
+{
+	if (!scanout.open || scanout.broken || !video.open || !video.on) {
+		scanout.why = !scanout.open ? "scan-out not open" : scanout.broken ? "scan-out marked broken" : "video pipe not staged";
+		return false;
+	}
+	if (!scanout_wait(true)) {
+		scanout.why = "the flip before this video frame was not taken over in 60 ms";
+		printf("adreno: video: the flip before frame %u was not taken in 60 ms\n", scanout.shown);
+		scanout.broken = true;
+		hakios_display_scanout_restore();
+		return false;
+	}
+	scanout.on = true;
+	bool taken = true;
+
+	if (wait) {
+		taken = scanout_flush(true);
+	} else {
+		scanout_kick_ar();
+	}
+	if (!taken) {
+		scanout.why = "this video flip was not taken over in 60 ms";
+		printf("adreno: video: the display did not take video-only frame %u in 60 ms: the firmware's picture goes back\n",
+		    scanout.shown);
+		scanout.broken = true;
+		hakios_display_scanout_restore();
+		return false;
+	}
+	scanout.shown++;
 	return true;
 }
 

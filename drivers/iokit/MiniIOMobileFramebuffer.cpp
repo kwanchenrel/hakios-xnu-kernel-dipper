@@ -345,7 +345,8 @@ extern "C" bool hakios_display_scanout_latched(void);
 extern "C" bool hakios_display_scanout_settle(void);
 extern "C" void hakios_display_scanout_restore(void);
 extern "C" bool hakios_display_video_open(void);
-extern "C" bool hakios_display_video_stage(const struct fb_video_plan * p);
+extern "C" bool hakios_display_video_stage(const struct fb_video_plan * p, bool with_ui);
+extern "C" bool hakios_display_video_show(bool wait);
 extern "C" uint32_t hakios_display_video_mdp_hz(void);
 /*
  * Boot-arg fb_cpu_copy=1 (default 0): every frame is copied to the panel's memory by the CPU, as before scan-out was the default.
@@ -875,6 +876,7 @@ struct RowJob;
 struct videoPick {
 	MiniIOSurface * video;          /* the two-plane layer, and its layer */
 	uint32_t layer, ui;             /* (ui: the layer of the surface on top of it) */
+	bool hasUI;                     /* true: vig1 + vig0 (0x6); false: vig1 alone (fullscreen 0x4) */
 	struct fb_video_clip clip;      /* the part copied, and the part on the panel */
 	struct fb_video_plan plan;      /* what vig1 is given: the slot's addresses are filled in when it is copied */
 };
@@ -2768,6 +2770,7 @@ IOMobileFramebuffer::scanoutVideoGate(const uint8_t * swap, MiniIOSurface ** sur
 
 	pick->video = NULL;
 	pick->layer = pick->ui = 0;
+	pick->hasUI = false;
 	for (unsigned layer = 0; fail == NULL && layer < SWAP_LAYERS; layer++) {
 		MiniIOSurface * t = surfaces[layer];
 
@@ -2791,9 +2794,9 @@ IOMobileFramebuffer::scanoutVideoGate(const uint8_t * swap, MiniIOSurface ** sur
 		fail = videos > 1 ? "two videos in one swap" : "no video";
 		vr = videos > 1 ? kVideoWhyTwo : kVideoWhyLayers;
 	}
-	if (fail == NULL && tops != 1) {
-		fail = "no surface on top of the video";
-		vr = kVideoWhyUI;
+	if (fail == NULL && tops > 1) {
+		fail = "multiple surfaces on top of the video";
+		vr = kVideoWhyLayers;
 	}
 	const minisurf_plane * luma = fail == NULL ? &pick->video->planes[0] : NULL, * chroma = fail == NULL ? &pick->video->planes[1] : NULL;
 
@@ -2886,7 +2889,8 @@ IOMobileFramebuffer::scanoutVideoGate(const uint8_t * swap, MiniIOSurface ** sur
 	pick->plan.dst_y = pick->clip.dst_y;
 	pick->plan.dst_w = pick->clip.dst_w;
 	pick->plan.dst_h = pick->clip.dst_h;
-	return surfaces[pick->ui];
+	pick->hasUI = (tops == 1);
+	return tops == 1 ? surfaces[pick->ui] : NULL;
 }
 
 /*
@@ -2998,7 +3002,8 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		why = "the panel's light is made here or there is a backbuffer";
 		reason = 2;
 	}
-	if (why == NULL) {
+	bool videoOnly = (video && why == NULL && !pick.hasUI);
+	if (why == NULL && !videoOnly) {
 		int32_t src[4], dst[4];
 
 		memcpy(src, swap + SWAP_SOURCE(uiLayer), sizeof(src));
@@ -3058,7 +3063,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		gScanoutCopied++;
 		return false;
 	}
-	gScanoutLayer = uiLayer;                /* (the surface on the panel, for record() and the log: show() reads it) */
+	gScanoutLayer = videoOnly ? pick.layer : uiLayer; /* (the surface on the panel, for record() and the log: show() reads it) */
 	if (gScanoutRing == 1) {
 		uint32_t bytes = s->info.bytesPerRow * s->info.height;
 		unsigned k = gScanoutRingNext;
@@ -3101,7 +3106,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 	 * what the processor has drawn into the surface is in memory before the display reads it there (fb_scanout_clean: not again for a surface no
 	 * write lock has touched since it was cleaned, and the clean shared out with the helpers)
 	 */
-	if (!s->compressed) {               /* (a compressed surface is drawn by the GPU, in UBWC: there is no CPU picture to clean) */
+	if (!videoOnly && s != NULL && !s->compressed) { /* (a compressed surface is drawn by the GPU, in UBWC: there is no CPU picture to clean) */
 		const uint8_t * base = s->pixels();
 		size_t bytes = (size_t) s->info.bytesPerRow * s->info.height;
 		uint64_t cleanBegan = mach_absolute_time();
@@ -3173,7 +3178,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		if (gScanoutFails < SCANOUT_FAILS_MAX) {
 			if (reported++ < 5) {
 				IOLog("MiniIOMobileFramebuffer: fb_scanout: the flip before surface %u is not taken over yet: this frame is dropped (%u in a row)\n",
-				    s->sid, gScanoutFails);
+				    s != NULL ? s->sid : (pick.video != NULL ? pick.video->sid : 0), gScanoutFails);
 			}
 			gScanoutDropped++;
 			IOLockUnlock(gScanoutLock);
@@ -3192,19 +3197,28 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 			videoCopy(pick.video, &pick.clip, gVideoVirt[slot]);
 			pick.plan.luma = gVideoAddress[slot];
 			pick.plan.chroma = gVideoAddress[slot] + fb_video_layout_of(pick.clip.src_w, pick.clip.src_h).uv_offset;
-			staged = hakios_display_video_stage(&pick.plan);
+			staged = hakios_display_video_stage(&pick.plan, pick.hasUI);
 			gVideoLayer = pick.layer;
 		} else if ((swapWord(swap, SWAP_LAYERS_SET) & (1u << gVideoLayer)) == 0) {
 			gVideoKept++; /* (a layer the swap does not name stays as it is: taking the video away here made it flicker) */
 		} else {
-			hakios_display_video_stage(NULL);
+			hakios_display_video_stage(NULL, true);
 		}
 	}
 	uint64_t showBegan = mach_absolute_time();
-	uint32_t plan[2 * FB_UBWC_WRITES];
-	unsigned nplan = scanoutPlan(s, plan);
-	bool shown = settled && staged && hakios_display_scanout_show(s->scanoutAddr, s->info.bytesPerRow, s->info.width, s->info.height,
-	    gScanoutAsync == 0, plan, nplan);
+	bool shown = false;
+
+	if (settled && staged) {
+		if (videoOnly) {
+			shown = hakios_display_video_show(gScanoutAsync == 0);
+		} else {
+			uint32_t plan[2 * FB_UBWC_WRITES];
+			unsigned nplan = scanoutPlan(s, plan);
+
+			shown = hakios_display_scanout_show(s->scanoutAddr, s->info.bytesPerRow, s->info.width, s->info.height,
+			    gScanoutAsync == 0, plan, nplan);
+		}
+	}
 
 	showBegan = mach_absolute_time() - showBegan;
 	gScanoutShowTime += showBegan;
@@ -3221,11 +3235,11 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 		hakios_display_scanout_restore();
 		hakios_display_scanout_rearm();
 		IOLog("MiniIOMobileFramebuffer: fb_scanout: the display did not take a frame (settled %d, surface %u at %#x stride %u: %s), "
-		    "miss %u of %u in a row: this frame is copied\n", settled, s->sid, s->scanoutAddr, s->info.bytesPerRow, reason, gScanoutFails,
-		    SCANOUT_FAILS_MAX);
+		    "miss %u of %u in a row: this frame is copied\n", settled, s != NULL ? s->sid : 0, s != NULL ? s->scanoutAddr : 0,
+		    s != NULL ? s->info.bytesPerRow : 0, reason, gScanoutFails, SCANOUT_FAILS_MAX);
 		if (gScanoutFails >= SCANOUT_FAILS_MAX) {
 			gScanoutFails = 0;
-			if (s->compressed) {
+			if (s != NULL && s->compressed) {
 				/* (no give-up for a compressed surface: the next compressed frame tries the pipe again, the frames in between are dropped) */
 				static uint32_t ubwcRetries;
 
@@ -3233,9 +3247,9 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 					IOLog("MiniIOMobileFramebuffer: fb_ubwc: the display missed %u frames in a row: the next compressed frame tries again\n",
 					    SCANOUT_FAILS_MAX);
 				}
-			} else if (video) {
-				hakios_display_video_stage(NULL);
-				IOLog("MiniIOMobileFramebuffer: fb_video_pipe: %u video misses in a row; keeping ring 2 zero-copy\n",
+			} else if (video || gVideoPipe != 0) {
+				hakios_display_video_stage(NULL, true);
+				IOLog("MiniIOMobileFramebuffer: fb_video_pipe: %u misses in a row; keeping ring 2 zero-copy (sc=2/2)\n",
 				    SCANOUT_FAILS_MAX);
 			} else if (gScanoutRing == 2) {
 				if (scanoutRingMake(s->info.bytesPerRow * s->info.height)) {
@@ -3266,7 +3280,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 			    (int) (surfaces[pick.layer]->info.pixelFormat >> 8 & 0xff), (int) (surfaces[pick.layer]->info.pixelFormat & 0xff),
 			    surfaces[pick.layer]->info.width, surfaces[pick.layer]->info.height, pick.clip.src_x, pick.clip.src_y, pick.clip.src_w,
 			    pick.clip.src_h, pick.clip.dst_x, pick.clip.dst_y, pick.clip.dst_w, pick.clip.dst_h, slot, gVideoAddress[slot],
-			    pick.plan.chroma, s->sid);
+			    pick.plan.chroma, s != NULL ? s->sid : 0);
 		}
 	}
 	if (!fGraphics) {
@@ -3286,7 +3300,7 @@ IOMobileFramebuffer::scanoutFrame(const uint8_t * swap, MiniIOSurface ** surface
 	bool prevDropped = gScanoutPrev != NULL;        /* (a surface not let go before is no longer held by anything: its waiters go on) */
 
 	gScanoutPrev = gScanoutHeld;
-	gScanoutHeld = MiniIOSurfaceCopy(s->sid);
+	gScanoutHeld = s != NULL ? MiniIOSurfaceCopy(s->sid) : NULL;
 	if (gScanoutHeld != NULL) {
 		MiniIOSurfaceKernelUse(gScanoutHeld, 1);
 	}
