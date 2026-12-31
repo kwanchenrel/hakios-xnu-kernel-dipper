@@ -4714,6 +4714,7 @@ static const uint32_t scanout_regs[] = { SSPP_SRC_SIZE, SSPP_SRC_IMG_SIZE, SSPP_
 #define DPU_CTL_FLUSH_LM0       (1u << 6)
 #define DPU_CTL_FLUSH_CTL       (1u << 17)      /* CTL_FLUSH_MASK_CTL: set with any mixer */
 #define DPU_FLUSH_VIDEO         (DPU_FLUSH_VIG0 | DPU_CTL_FLUSH_VIG1 | DPU_CTL_FLUSH_LM0 | DPU_CTL_FLUSH_CTL)     /* 0x20043 */
+#define DPU_FLUSH_VIDEO_ONLY    (DPU_CTL_FLUSH_VIG1 | DPU_CTL_FLUSH_LM0 | DPU_CTL_FLUSH_CTL)                       /* 0x20042: no vig0 when detached */
 #define CTL_LAYER_LM0           0x000u          /* CTL_LAYER(lm0) at ctl0 */
 #define CTL_LAYER_BORDER        (1u << 24)      /* CTL_MIXER_BORDER_OUT */
 #define CTL_LAYER_VIG1_FIELD    (7u << 3)       /* vig1 bits 5:3, vig0 bits 2:0 */
@@ -4766,7 +4767,7 @@ struct fb_video_plan {
 };
 
 static struct {
-	bool open, on, pending;         /* open: the registers saved; on: vig1 shows a video; pending: the next flush carries vig1, mixer and control */
+	bool open, on, pending, vig0_off; /* open: saved; on: vig1 active; pending: next flush carries vig1/lm/ctl; vig0_off: vig0 detached (0x4) */
 	uint32_t saved[VIDEO_WORDS];    /* vig1's, as the firmware left them */
 	uint32_t lm[4], ctl;            /* lm0 stage 2 and 3 (op, const alpha), CTL_LAYER(lm0) */
 	uint32_t shown;                 /* frames put on the pipe */
@@ -4999,7 +5000,8 @@ scanout_kick(void)
 	hakios_barrier();
 	scanout.kick_at = mach_absolute_time();
 	/* (the video's pipes, mixer and control go with the flush that first carries them, and that which takes them away) */
-	scanout.mask = video.on || video.pending ? DPU_FLUSH_VIDEO : DPU_FLUSH_VIG0;
+	scanout.mask = (video.on && video.vig0_off) ? DPU_FLUSH_VIDEO_ONLY :
+	    (video.on || video.pending) ? DPU_FLUSH_VIDEO : DPU_FLUSH_VIG0;
 	video.pending = false;
 	wr(scanout.mdp.base + DPU_CTL0 + DPU_CTL_FLUSH, scanout.mask);
 	__atomic_store_n(&scanout.pend, n, __ATOMIC_SEQ_CST);
@@ -5179,6 +5181,7 @@ video_restore(void)
 	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE3 + 4, video.lm[3]);
 	wr(scanout.mdp.base + DPU_CTL0 + CTL_LAYER_LM0, video.ctl);
 	video.pending = true;
+	video.vig0_off = false;
 	hakios_barrier();
 	video.on = false;
 }
@@ -5788,6 +5791,7 @@ hakios_display_video_stage(const struct fb_video_plan * p, bool with_ui)
 	/* before the mixer and control writes, as scanout_show sets scanout.on first: a quiesce in between restores them */
 	video.on = true;
 	video.pending = true;
+	video.vig0_off = !with_ui;
 	hakios_barrier();
 	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE2, LM_BLEND_VIDEO_OP);
 	wr(scanout.mdp.base + DPU_LM0 + LM_STAGE2 + 4, LM_CONST_ALPHA_OPAQUE);
