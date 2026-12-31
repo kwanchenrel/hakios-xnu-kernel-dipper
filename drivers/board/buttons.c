@@ -56,6 +56,7 @@
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
+#include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
 #include <sys/systm.h>
@@ -65,7 +66,10 @@
 #include "log.h"
 
 extern void hakios_adreno_stop(void);
+extern void hakios_ufs_close(void);
+extern void psci_smp_stop_others(void);
 #define EXIT_COMBO_HOLD_MS      5000u
+#define PSCI_SYSTEM_RESET       0x84000009ULL
 
 /*
  * Every line goes to the loader's log directly as well: without -v the kernel's own messages
@@ -725,8 +729,18 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 					exit_hold_since = up_ms ? up_ms : 1;
 					say("buttons: volume-up + volume-down held: hold %u ms to exit cleanly\n", EXIT_COMBO_HOLD_MS);
 				} else if (up_ms - exit_hold_since >= EXIT_COMBO_HOLD_MS) {
-					say("\n--- volume-up + volume-down held for %u ms: back to the loader ---\n", EXIT_COMBO_HOLD_MS);
+					say("\n--- volume-up + volume-down held for %u ms: flushing HFS+ and rebooting via PSCI ---\n", EXIT_COMBO_HOLD_MS);
+					hakios_ufs_close();
 					hakios_adreno_stop();
+					psci_smp_stop_others();
+					(void)ml_set_interrupts_enabled(FALSE);
+					{
+						register uint64_t x0 __asm__("x0") = PSCI_SYSTEM_RESET;
+						register uint64_t x1 __asm__("x1") = 0;
+						register uint64_t x2 __asm__("x2") = 0;
+						register uint64_t x3 __asm__("x3") = 0;
+						__asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3) : : "memory");
+					}
 					loader_return();
 				}
 			} else {
