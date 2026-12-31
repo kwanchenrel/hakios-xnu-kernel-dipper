@@ -191,7 +191,8 @@ extern void hakios_sm7150_smmu_space_fault(const struct hakios_smmu_space *sp, u
 
 /* the firmware: TrustZone's PAS 9, into the carveout the tree reserves (pil_video_region) */
 #define PAS_VENUS               9
-#define FW_MEMORY               0x93400000ull   /* xiaomi-sdmmagpie.dts pil_video_region (no-map), inside the loader's reserved block */
+#define FW_MEMORY_SM7150        0x93400000ull   /* xiaomi-sdmmagpie.dts pil_video_region (no-map), inside the loader's reserved block */
+#define FW_MEMORY_SDM845        0x95c00000ull   /* dipper /proc/device-tree/reserved-memory/video_region (5 MiB) */
 #define FW_SIZE                 0x00500000ull
 #define MDT_RELOC               (1u << 27)
 #define MDT_TYPE_HASH           (2u << 24)
@@ -214,7 +215,7 @@ struct branch {
 };
 
 /* turned on in this order, off in the opposite one; the CVP's (mvs1_axi 0xa0c, mvs1_core 0x8d0) are left alone */
-static const struct branch branches[] = {
+static const struct branch branches_sm7150[] = {
 	{ "mvsc_ctl_axi", 0x9cc, false },
 	{ "mvs0_axi", 0x9ec, false },
 	{ "mvsc_core", 0x850, false },
@@ -222,7 +223,38 @@ static const struct branch branches[] = {
 	{ "venus_ahb", 0xa6c, false },
 	{ "iris_ahb", 0x8f4, true },
 };
-#define BRANCHES (sizeof(branches) / sizeof(branches[0]))
+/* SDM845 (videocc-sdm845.c): same PLL0/RCG/GDSCs/core branches, different AXI/AHB/APB offsets */
+static const struct branch branches_sdm845[] = {
+	{ "venus_ctl_axi", 0x910, false },
+	{ "vcodec0_axi", 0x930, false },
+	{ "venus_ctl_core", 0x850, false },
+	{ "vcodec0_core", 0x890, true },
+	{ "venus_ahb", 0x9b0, false },
+	{ "video_cc_apb", 0x990, false },
+};
+
+static bool
+is_dipper(void)
+{
+	return strcmp(hakios_board()->name, "dipper") == 0;
+}
+
+static uint64_t
+fw_memory(void)
+{
+	return is_dipper() ? FW_MEMORY_SDM845 : FW_MEMORY_SM7150;
+}
+
+static const struct branch *
+venus_branches(unsigned *count)
+{
+	if (is_dipper()) {
+		*count = (unsigned)(sizeof(branches_sdm845) / sizeof(branches_sdm845[0]));
+		return branches_sdm845;
+	}
+	*count = (unsigned)(sizeof(branches_sm7150) / sizeof(branches_sm7150[0]));
+	return branches_sm7150;
+}
 
 static const char *const bcms[] = { "MM3", "MM2" };
 #define BCM_ON_VOTE             1u              /* the least bandwidth that is a vote (Yofuness's x = y = 1) */
@@ -342,8 +374,11 @@ core_ok(void)
 	if (!vcc_rd(GDSC_MVSC, &v) || !(v & GDSC_PWR_ON) || !vcc_rd(GDSC_MVS0, &v) || !(v & GDSC_PWR_ON)) {
 		return false;
 	}
-	for (unsigned i = 0; i < BRANCHES; i++) {
-		if (!vcc_rd(branches[i].offset, &v) || (v & CLK_OFF)) {
+	unsigned nbranches = 0;
+	const struct branch *br = venus_branches(&nbranches);
+
+	for (unsigned i = 0; i < nbranches; i++) {
+		if (!vcc_rd(br[i].offset, &v) || (v & CLK_OFF)) {
 			return false;
 		}
 	}
@@ -414,12 +449,17 @@ step_probe(void)
 		say(", mvs0 %#010x", v);
 		(void)vcc_rd(GDSC_MVS1, &v);
 		say(", mvs1 %#010x\n", v);
-		for (unsigned i = 0; i < BRANCHES; i++) {
-			(void)vcc_rd(branches[i].offset, &v);
-			say("venus: clock %s %#010x: %s\n", branches[i].name, v, clock_state(v));
+		unsigned nbranches = 0;
+		const struct branch *br = venus_branches(&nbranches);
+
+		for (unsigned i = 0; i < nbranches; i++) {
+			(void)vcc_rd(br[i].offset, &v);
+			say("venus: clock %s %#010x: %s\n", br[i].name, v, clock_state(v));
 		}
-		(void)vcc_rd(VIDEO_CC_XO, &v);
-		say("venus: clock xo %#010x: %s\n", v, clock_state(v));
+		if (!is_dipper()) {
+			(void)vcc_rd(VIDEO_CC_XO, &v);
+			say("venus: clock xo %#010x: %s\n", v, clock_state(v));
+		}
 	}
 }
 
@@ -622,8 +662,11 @@ power_off(void)
 	uint32_t cfg = 0;
 
 	if (ahb_on()) {
-		for (unsigned i = BRANCHES; i-- > 0;) {
-			branch_off(&branches[i]);
+		unsigned nbranches = 0;
+		const struct branch *br = venus_branches(&nbranches);
+
+		for (unsigned i = nbranches; i-- > 0;) {
+			branch_off(&br[i]);
 		}
 		gdsc_off(GDSC_MVS0, "mvs0");
 		gdsc_off(GDSC_MVSC, "mvsc");
@@ -673,10 +716,15 @@ power_on(void)
 		return false;
 	}
 	slow("the branch clocks");
-	for (unsigned i = 0; i < BRANCHES; i++) {
-		if (!branch_on(&branches[i])) {
-			power_off();
-			return false;
+	{
+		unsigned nbranches = 0;
+		const struct branch *br = venus_branches(&nbranches);
+
+		for (unsigned i = 0; i < nbranches; i++) {
+			if (!branch_on(&br[i])) {
+				power_off();
+				return false;
+			}
 		}
 	}
 	if (!core_ok()) {
@@ -712,7 +760,7 @@ static bool
 fw_write(uint64_t offset, const uint8_t *data, uint64_t length)
 {
 	while (length != 0) {
-		uint64_t phys = FW_MEMORY + offset, base = phys & ~(uint64_t)PAGE_MASK;
+		uint64_t phys = fw_memory() + offset, base = phys & ~(uint64_t)PAGE_MASK;
 		uint64_t n = MIN(MIN(length, (uint64_t)LOAD_CHUNK), base + LOAD_CHUNK - phys);
 		volatile uint8_t *window;
 
@@ -804,9 +852,9 @@ fw_load(void)
 		low = MIN(low, (uint64_t)ph[i].paddr);
 		high = MAX(high, (uint64_t)ph[i].paddr + ph[i].memsz);
 	}
-	if (low >= high || high - low > FW_SIZE || (!relocatable && (low < FW_MEMORY || high > FW_MEMORY + FW_SIZE))) {
+	if (low >= high || high - low > FW_SIZE || (!relocatable && (low < fw_memory() || high > fw_memory() + FW_SIZE))) {
 		say("venus: the image (%#llx-%#llx, %s) does not fit the carveout %#llx+%#llx\n", low, high,
-		    relocatable ? "relocatable" : "fixed", FW_MEMORY, FW_SIZE);
+		    relocatable ? "relocatable" : "fixed", fw_memory(), FW_SIZE);
 		return false;
 	}
 	say("venus: venus.mdt: %u segments, %#llx-%#llx, %s\n", count, low, high, relocatable ? "relocatable" : "fixed");
@@ -832,11 +880,11 @@ fw_load(void)
 		return false;
 	}
 	fw_running = true;      /* (TrustZone holds the header: shut down from here on) */
-	if (relocatable && pas("the place", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, FW_MEMORY, FW_SIZE) != 0) {
+	if (relocatable && pas("the place", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, PAS_VENUS, fw_memory(), FW_SIZE) != 0) {
 		return false;
 	}
 	for (uint32_t i = 0; i < count; i++) {
-		uint64_t at = relocatable ? ph[i].paddr - low : ph[i].paddr - FW_MEMORY, size = 0;
+		uint64_t at = relocatable ? ph[i].paddr - low : ph[i].paddr - fw_memory(), size = 0;
 		const uint8_t *data;
 		char name[16];
 
@@ -857,7 +905,7 @@ fw_load(void)
 		}
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
-	say("venus: %llu bytes loaded at %#llx\n", total, FW_MEMORY);
+	say("venus: %llu bytes loaded at %#llx\n", total, fw_memory());
 	if (!core_ok()) {       /* authenticating and starting it unpowered resets the phone */
 		say("venus: STOP: a clock or GDSC went off before the start\n");
 		return false;
@@ -1179,16 +1227,21 @@ q_wait(uint32_t want, uint32_t ms)
 static bool
 hfi_start(void)
 {
-	static const uint32_t sids[1] = { VIDEO_SIDS }, masks[1] = { VIDEO_SID_MASK };
+	static const uint32_t sids_sm7150[1] = { VIDEO_SIDS }, masks_sm7150[1] = { VIDEO_SID_MASK };
+	static const uint32_t sids_sdm845[2] = { 0x10a0u, 0x10b0u }, masks_sdm845[2] = { 0x8u, 0x0u };
+	const uint32_t *sids = is_dipper() ? sids_sdm845 : sids_sm7150;
+	const uint32_t *masks = is_dipper() ? masks_sdm845 : masks_sm7150;
+	unsigned nsids = is_dipper() ? 2u : 1u;
 	uint8_t *virt = NULL;
 	uint32_t status = 0, waited;
 
 	if (space == NULL) {
-		space = hakios_sm7150_smmu_space(sids, masks, 1, IOVA_BASE, IOVA_SIZE);
+		space = hakios_sm7150_smmu_space(sids, masks, nsids, IOVA_BASE, IOVA_SIZE);
 	}
 	if (space != NULL) {
-		say("venus: SMMU context bank %d chosen for SIDs %#x/%#x, IOVA %#llx+%#llx\n", hakios_sm7150_smmu_space_bank(space),
-		    VIDEO_SIDS, VIDEO_SID_MASK, (unsigned long long)IOVA_BASE, (unsigned long long)IOVA_SIZE);
+		say("venus: SMMU context bank %d chosen for %u SID(s) (%#x/%#x), IOVA %#llx+%#llx\n",
+		    hakios_sm7150_smmu_space_bank(space), nsids, sids[0], masks[0],
+		    (unsigned long long)IOVA_BASE, (unsigned long long)IOVA_SIZE);
 	}
 	if (qb == NULL) {
 		qb_pa = hakios_lowdma_take(QSHARED, &virt);
