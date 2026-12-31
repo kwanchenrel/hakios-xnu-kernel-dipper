@@ -809,17 +809,17 @@ ufs_write_restore(void)
  * ufs_data_node=0 (boot-arg, default 1) makes no node at all.
  */
 #define UFS_DATA_MINOR          BLOCK_MAX_PARTS         /* one past the partitions' minors: they all fail "part >= ufs_parts" */
-#define UFS_DATA_DARWIN_FIRST   9013248ULL              /* darwin's first absolute block, as the GPT has it */
-#define UFS_DATA_DARWIN_BLOCKS  6291451ULL              /* darwin's size in blocks */
+#define UFS_DATA_DARWIN_FIRST   22173696ULL             /* darwin's first absolute block (dipper sda22), as the GPT has it */
+#define UFS_DATA_DARWIN_BLOCKS  7864315ULL              /* darwin's size in blocks (30 GiB) */
 #define UFS_DATA_REL_FIRST      3145728ULL              /* the window's first block, relative to darwin */
-#define UFS_DATA_ABS_FIRST      12158976ULL             /* ... and absolute: UFS_DATA_DARWIN_FIRST + UFS_DATA_REL_FIRST */
-#define UFS_DATA_BLOCKS         3129339ULL              /* the node's size: the window less the scratch, exactly the volume's */
+#define UFS_DATA_ABS_FIRST      25319424ULL             /* ... and absolute: UFS_DATA_DARWIN_FIRST + UFS_DATA_REL_FIRST */
+#define UFS_DATA_BLOCKS         4702203ULL              /* the node's size: the window less the scratch, exactly the volume's */
 #define UFS_DATA_SCRATCH_BLOCKS 16384ULL                /* the last 64 MiB of darwin, past the node's end */
 #define UFS_DATA_MAXIO          (256 * 1024)            /* a request's bytes: what one slot of this kernel's driver carries by default */
 
 _Static_assert(UFS_DATA_DARWIN_FIRST + UFS_DATA_REL_FIRST == UFS_DATA_ABS_FIRST, "the window's place");
 _Static_assert(UFS_DATA_REL_FIRST + UFS_DATA_BLOCKS + UFS_DATA_SCRATCH_BLOCKS == UFS_DATA_DARWIN_BLOCKS, "the node and the scratch fill the rest of darwin");
-_Static_assert(UFS_DATA_ABS_FIRST + UFS_DATA_BLOCKS == 15288315ULL, "the node ends where the scratch area begins");
+_Static_assert(UFS_DATA_ABS_FIRST + UFS_DATA_BLOCKS == 30021627ULL, "the node ends where the scratch area begins");
 
 static int ufs_data_part = -1;                  /* darwin's index among the partitions, once it has been proved to be the one */
 static uint32_t ufs_data_bsize = 4096;          /* the block size the node is counted in (spec_open sets 512, then back) */

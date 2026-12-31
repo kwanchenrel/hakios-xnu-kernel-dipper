@@ -170,22 +170,22 @@ extern boolean_t ml_set_interrupts_enabled(boolean_t enable);
  * The darwin partition (GPT entry 33, board.dts storage { }) is 9013248..15304698. These are
  * constants and never read from the disk; the GPT is only checked to be what they say.
  */
-#define DARWIN_FIRST_LBA    9013248ULL
-#define DARWIN_LAST_LBA     15304698ULL
+#define DARWIN_FIRST_LBA    22173696ULL
+#define DARWIN_LAST_LBA     30038010ULL
 #define WINDOW_END_LBA      (DARWIN_LAST_LBA + 1)               /* exclusive: where both windows end */
-#define DATA_FIRST_LBA      (DARWIN_FIRST_LBA + 3145728ULL)     /* partition-relative 3145728: 12158976 */
-#define SCRATCH_FIRST_LBA   (WINDOW_END_LBA - 16384ULL)         /* the last 64 MiB: 15288315 */
-_Static_assert(DATA_FIRST_LBA == 12158976ULL, "the data window starts where it was designed to");
-_Static_assert(SCRATCH_FIRST_LBA == 15288315ULL, "the scratch starts where it was designed to");
+#define DATA_FIRST_LBA      (DARWIN_FIRST_LBA + 3145728ULL)     /* partition-relative 3145728: 25319424 */
+#define SCRATCH_FIRST_LBA   (WINDOW_END_LBA - 16384ULL)         /* the last 64 MiB: 30021627 */
+_Static_assert(DATA_FIRST_LBA == 25319424ULL, "the data window starts where it was designed to");
+_Static_assert(SCRATCH_FIRST_LBA == 30021627ULL, "the scratch starts where it was designed to");
 _Static_assert(SCRATCH_FIRST_LBA >= DATA_FIRST_LBA, "the scratch is inside the data window");
 /*
  * Gate 2 (the data volume) reaches the data window MINUS the scratch: its blocks end where the
- * scratch begins, which is also where the data node's (board/ufs.c) 3129339 blocks end. So the
+ * scratch begins, which is also where the data node's (board/ufs.c) 4702203 blocks end. So the
  * scratch is writable at gate 1 only (the scratch test) and a file system on the node can never
  * grow into it, however it is mounted or formatted.
  */
-#define DATA_END_LBA        SCRATCH_FIRST_LBA                   /* exclusive: the last block of gate 2 is 15288314 */
-_Static_assert(DATA_END_LBA - DATA_FIRST_LBA == 3129339ULL, "the data volume is 3129339 blocks");
+#define DATA_END_LBA        SCRATCH_FIRST_LBA                   /* exclusive: the last block of gate 2 is 30021626 */
+_Static_assert(DATA_END_LBA - DATA_FIRST_LBA == 4702203ULL, "the data volume is 4702203 blocks");
 
 #define GATE_OFF            0
 #define GATE_SCRATCH        1

@@ -51,9 +51,9 @@
 #include <string.h>
 
 #define US_BS            4096u                  /* the flash's block */
-#define US_FIRST         15288315ull            /* the window: absolute LBA of LUN 0 (darwin's last 64 MiB) */
+#define US_FIRST         30021627ull            /* the window: absolute LBA of LUN 0 (dipper darwin's last 64 MiB) */
 #define US_COUNT         16384u
-#define US_LAST          (US_FIRST + US_COUNT - 1)      /* 15304698: the last block of the darwin partition */
+#define US_LAST          (US_FIRST + US_COUNT - 1)      /* 30038010: the last block of the darwin partition */
 #define US_MAX_BLOCKS    256u                   /* one write at most: 1 MiB */
 #define US_MAGIC         0x48534b5343525443ull  /* what a block of ours begins with (ASCII, read as a number) */
 #define US_MAX_QD        31u
