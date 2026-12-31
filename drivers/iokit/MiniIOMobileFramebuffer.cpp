@@ -202,6 +202,8 @@ static TUNABLE(uint32_t, gThreads, "fb_threads", 4);
  * On by default (fb_yuv=0: such a layer is left out, as before); a swap without one is drawn as before either way.
  */
 static TUNABLE(uint32_t, gYUV, "fb_yuv", 1);
+static TUNABLE(uint32_t, gNoYuvOverlay, "fb_no_yuv_overlay", 0);
+static uint32_t gYuvOverlayRejected;
 /*
  * Boot-arg fb_small=0: the drawers anywhere, as before. By default, on a phone with slower cores
  * (three Cortex-A55 beside four A78 on a Snapdragon 780G), the presenter and its helpers are bound to those, one
@@ -4377,6 +4379,29 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	return result;
 }
 
+static bool
+swapHasYUV(const uint8_t * swap)
+{
+	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
+
+		if (sid == 0) {
+			continue;
+		}
+		MiniIOSurface * s = MiniIOSurfaceCopy(sid);
+
+		if (s != NULL) {
+			bool yuv = s->info.planeCount == 2;
+
+			MiniIOSurfaceDrop(s);
+			if (yuv) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 IOReturn
 IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArguments * args)
 {
@@ -4445,11 +4470,14 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 		args->scalarOutputCount = 1;
 		return kIOReturnSuccess;
 
-	case kFBMethodSwapEnd:
+	case kFBMethodSwapEnd: {
 		if (args->structureInput == NULL || args->structureInputSize < SWAP_SIZE) {
 			IOLog("MiniIOMobileFramebuffer: swap request of %u bytes, expected %u\n", args->structureInputSize, SWAP_SIZE);
 			return kIOReturnBadArgument;
 		}
+		uint8_t old[SWAP_SIZE];
+		const uint8_t * req;
+
 		if (args->structureInputSize >= SWAP26_SIZE) {
 			/*
 			 * Darwin 26's request (0x588 bytes) is Darwin 16.5's with 0x48 bytes more ahead of the swap's own
@@ -4457,14 +4485,23 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			 * masks of the layers set and cleared all sit 0x48 further on (kern_SwapBegin/SwapSetLayer in
 			 * IOMobileFramebuffer.framework). Seen from there it is the old one.
 			 */
-			uint8_t old[SWAP_SIZE];
-
 			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
-			fOwner->present(old);
-			return kIOReturnSuccess;
+			req = old;
+		} else {
+			req = (const uint8_t *) args->structureInput;
 		}
-		fOwner->present((const uint8_t *) args->structureInput);
+		if (gNoYuvOverlay != 0 && swapHasYUV(req)) {
+			uint32_t n = ++gYuvOverlayRejected;
+
+			if (n <= 8 || (n & 63) == 0) {
+				IOLog("MiniIOMobileFramebuffer: fb_no_yuv_overlay=1: rejecting YUV swap %u (total %u)\n",
+				    swapWord(req, SWAP_ID), n);
+			}
+			return kIOReturnUnsupported;
+		}
+		fOwner->present(req);
 		return kIOReturnSuccess;
+	}
 
 	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made (fb_swapwait=1: when it is done) */
 		if (gSwapWait != 0 && args->scalarInputCount > 0 && in[0] != 0) {
@@ -4826,7 +4863,7 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 
 	hakios_display_te_info(&irqs, &spur, &st, &en, &line, &tear);
 	snprintf(buf, size,
-	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu bz=%u hb=%u bf=%u cf=%u/%u/%u rb=%u",
+	    "sc=%u/%u ready=%u gaveup=%u sc_n=%u cp_n=%u why=%u,%u,%u,%u,%u,%u,%u fps=%llu drv=%llu gpu=%llu beat=%llu held=%u stale=%u te=%llu ph=%llu,%llu,%llu,%llu bz=%u hb=%u bf=%u cf=%u/%u/%u rb=%u yrej=%u",
 	    gScanout, gScanoutRing, gScanoutReady ? 1u : 0u, gScanoutGaveUp ? 1u : 0u,
 	    gDiagScTotal + gScanoutFrames, gDiagCpTotal + gScanoutCopied,
 	    gScanoutWhy[0], gScanoutWhy[1], gScanoutWhy[2], gScanoutWhy[3],
@@ -4837,5 +4874,6 @@ hakios_fb_diag_snapshot(char * buf, size_t size)
 	    (unsigned long long)gDiagLastScUs, (unsigned long long)gDiagLastYuvUs,
 	    (unsigned long long)gDiagLastLayUs, (unsigned long long)gDiagLastCpUs,
 	    gBzeroCount, gHoldBlackSuppressed, gBlackFlushed,
-	    gComposeFlipOk, gComposeFlipTimeout, gComposeFlipSkip, gScanoutRingBytes);
+	    gComposeFlipOk, gComposeFlipTimeout, gComposeFlipSkip, gScanoutRingBytes,
+	    gYuvOverlayRejected);
 }
