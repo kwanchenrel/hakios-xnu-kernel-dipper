@@ -14,6 +14,7 @@
 	"launchd_unsecure_cache=1 ufs=2 ufs_native_write=2 var_store_keychain=1 root_apfs=ufs_darwin " \
 	"vtimer_intid=19 fts=1 fts_steps=6 buttons=1 backlight=2 bl_auto=0 cpufreq=1 thermal=2 " \
 	"panel_autorefresh=2 panel_vtotal=2272 fb_scan=0 fb_compose_flip=1 fb_hold_black=1 fb_video_pipe=1 " \
+	"fb_scanout_complete=1 th_trip=820 th_clear=780 " \
 	"mpss=1 wlanprobe=8 mpss_irq=0 gpu=1 metal=1 metal_profile=1 metal_gmem_binning=1 " \
 	"gpu_recover=1 metal_unstick=1 battery_native=1 adsp=1 sound=4"
 

@@ -2067,16 +2067,19 @@ static struct block pdc_seq = { "pdc_seq", 0x0b480000, 0x1000 };   /* 6T: sdm845
 #define OOB_GPU_ACK             24
 #define RSCC_PROGRAM_A630       0xa7a506a0u     /* the first word of the A630's RSCC program */
 
-/* The 3D core's speeds for the bring-up and the rail level each needs (sdm845.dtsi's lowest three); and the GMU's. */
+/* The 3D core's speeds and the rail level each needs (sdm845.dtsi: LOW_SVS..TURBO_L1); and the GMU's. */
 static const struct {
 	uint32_t khz, level;
-} a630_speeds[] = { { 0, 0 }, { 257000, 64 }, { 342000, 128 }, { 414000, 192 }, { 520000, 256 }, { 596000, 320 } };
+} a630_speeds[] = {
+	{ 0, 0 }, { 257000, 64 }, { 342000, 128 }, { 414000, 192 },
+	{ 520000, 256 }, { 596000, 320 }, { 675000, 384 }, { 710000, 416 },
+};
 /*
  * 6T: which of them the GMU is asked to run the core at (a6xx_gmu_set_freq for legacy GMUs: DCVS_PERF_SETTING and the
  * DCVS out-of-band request). Without that request the core stays at whatever the GMU's firmware starts it at, and a
  * window server drawing through it waited 70 to 185 ms a submission (11-11). adreno_speed=N picks another.
  */
-#define A630_SPEED_DEFAULT      5               /* 596 MHz (sdm845.dtsi's NOM_L1) */
+#define A630_SPEED_DEFAULT      7               /* 710 MHz (sdm845.dtsi's TURBO_L1; clamped to a630_speed_count - 1) */
 #define GMU_DCVS_ACK_OPTION     GMU_WORD(0x23fc)
 #define GMU_DCVS_PERF_SETTING   GMU_WORD(0x23fd)
 #define GMU_DCVS_BW_SETTING     GMU_WORD(0x23fe)
@@ -2084,6 +2087,7 @@ static const struct {
 #define OOB_DCVS_SET            23
 #define OOB_DCVS_ACK            31
 #define A630_SPEEDS             (sizeof(a630_speeds) / sizeof(a630_speeds[0]))
+static uint32_t a630_speed_count = A630_SPEEDS;
 static struct {
 	uint32_t header, gpu_levels, gmu_levels;
 	struct {
@@ -2105,15 +2109,22 @@ a630_votes(void)
 		printf("adreno: %u: RPMh's list lacks a rail\n", step);
 		return false;
 	}
-	a630_perf.gpu_levels = A630_SPEEDS;
-	for (unsigned i = 0; i < A630_SPEEDS; i++) {
+	unsigned i;
+	for (i = 0; i < A630_SPEEDS; i++) {
 		a630_perf.gpu[i].khz = a630_speeds[i].khz;
 		if (!rail_vote(a630_speeds[i].level, gfx, gfx_levels, mx, mx_levels, &a630_perf.gpu[i].vote)) {
+			if (i > 5) {
+				printf("adreno: %u: gfx level %u unavailable; capping at %u kHz\n", step, a630_speeds[i].level,
+				    a630_speeds[i - 1].khz);
+				break;
+			}
 			printf("adreno: %u: no gfx level %u\n", step, a630_speeds[i].level);
 			return false;
 		}
 		printf("adreno: %u: gx vote %u: %#x\n", step, i, a630_perf.gpu[i].vote);
 	}
+	a630_speed_count = i;
+	a630_perf.gpu_levels = a630_speed_count;
 	a630_perf.gmu_levels = 2;
 	a630_perf.gmu[1].khz = 200000;
 	if (!rail_vote(0, cx, cx_levels, mx, mx_levels, &a630_perf.gmu[0].vote) ||
@@ -2266,7 +2277,7 @@ step_gmu_queues(void)
 	if (!a630_votes()) {
 		return false;
 	}
-	vote = a630_perf.gpu[A630_SPEEDS - 1].vote;
+	vote = a630_perf.gpu[a630_speed_count - 1].vote;
 	put(&gmu, "boot_slumber_option", GMU_BOOT_SLUMBER_OPTION, 0);
 	put(&gmu, "gx_vote_idx", GMU_GX_VOTE_IDX, vote & 0xff);
 	put(&gmu, "mx_vote_idx", GMU_MX_VOTE_IDX, vote >> 8 & 0xff);
@@ -2575,9 +2586,12 @@ step_core_power(void)
 		return false;
 	}
 
-	speed = A630_SPEED_DEFAULT;
-	if (PE_parse_boot_argn("adreno_speed", &speed, sizeof(speed)) && (speed < 1 || speed >= A630_SPEEDS)) {
-		speed = A630_SPEED_DEFAULT;
+	{
+		uint32_t def = A630_SPEED_DEFAULT < a630_speed_count ? A630_SPEED_DEFAULT : a630_speed_count - 1;
+		speed = def;
+		if (PE_parse_boot_argn("adreno_speed", &speed, sizeof(speed)) && (speed < 1 || speed >= a630_speed_count)) {
+			speed = def;
+		}
 	}
 	core_khz = a630_speeds[speed].khz;
 	announce("the core's speed: the DCVS request of a legacy GMU (a6xx_gmu_set_freq)");
@@ -3988,7 +4002,7 @@ a630_fast_level(void)
 {
 	uint32_t fast = 0;
 
-	for (uint32_t i = 1; i < A630_SPEEDS; i++) {
+	for (uint32_t i = 1; i < a630_speed_count; i++) {
 		if (a630_speeds[i].khz == core_khz) {
 			fast = i;
 		}
@@ -4030,7 +4044,7 @@ gpu_dvfs_thread(__unused void *parameter, __unused wait_result_t result)
 	uint32_t fast = 0, at, recent[4] = { 0 }, last = gpu_submits, changes = 0, failures = 0, looks = 0;
 	uint64_t quiet_since = mach_absolute_time(), hold, time_fast = 0, time_slow = 0, then = quiet_since, last_log = then, ten;
 
-	for (uint32_t i = 1; i < A630_SPEEDS; i++) {
+	for (uint32_t i = 1; i < a630_speed_count; i++) {
 		if (a630_speeds[i].khz == core_khz) {
 			fast = i;
 		}
@@ -4299,7 +4313,7 @@ a630_gpu_cap_mhz(void)
 	uint32_t cap = __atomic_load_n(&gpu_thermal_cap, __ATOMIC_RELAXED);
 	uint32_t eff = (cap >= GPU_DVFS_SLOW && cap < fast) ? cap : fast;
 
-	return eff < A630_SPEEDS ? a630_speeds[eff].khz / 1000 : 0;
+	return eff < a630_speed_count ? a630_speeds[eff].khz / 1000 : 0;
 }
 
 bool

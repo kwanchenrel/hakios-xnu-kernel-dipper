@@ -165,7 +165,9 @@ jobs:
             full-metal)  FLAGS="--metal"; OUT="system27-full-metal.apfs" ;;
             *) echo "Unknown image_mode: $IMAGE_MODE"; exit 1 ;;
           esac
-          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-$IMAGE_MODE" JB=0 python3 darwin/tools/mkimage26.py $FLAGS "$IOS/$OUT"
+          bash components/tweaks/tools/mk-jb.sh
+          ls -la components/tweaks/jb/root/var/jb/Applications/Sileo.app
+          LAUNCHDAEMONS="$IOS/jobs26" WORK="$IOS/image-tree-$IMAGE_MODE" JB="$PWD/components/tweaks/jb/root/var/jb" python3 darwin/tools/mkimage26.py $FLAGS "$IOS/$OUT"
           ls -lh "$IOS/$OUT"
           zstd -T0 -3 "$IOS/$OUT" -o "$IOS/$OUT.zst"
           rm -f "$IOS/$OUT"
